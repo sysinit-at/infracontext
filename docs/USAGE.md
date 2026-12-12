@@ -607,8 +607,8 @@ ic graph analyze vm:web-server --upstream
 # What depends on this node?
 ic graph analyze vm:db-master --downstream
 
-# Find all paths between two nodes
-ic graph analyze vm:web-server --paths-to vm:db-master
+# Show up to ten shortest paths, each with at most four edges
+ic graph analyze vm:web-server --paths-to vm:db-master --depth 4
 
 # Impact analysis: what breaks if this node fails?
 ic graph impact vm:db-master
@@ -616,7 +616,7 @@ ic graph impact vm:db-master
 # Find single points of failure
 ic graph spof
 
-# Detect circular dependencies
+# Show up to ten circular dependencies
 ic graph cycles
 
 # Find orphaned nodes
@@ -630,6 +630,9 @@ Turn the dependency graph into a shareable diagram:
 ```bash
 # Interactive HTML (search, click-to-inspect, category filters) — default
 ic graph render --open
+
+# Interactive 3D outage simulation
+ic graph render -f 3d --open
 
 # Static SVG for READMEs and runbooks (requires: pip install 'infracontext[viz]')
 ic graph render -f svg -o docs/topology.svg
@@ -649,7 +652,11 @@ The HTML page is a single self-contained file — the vis-network library
 (vendored, pinned to an exact version) is inlined, so it opens offline. Drop
 it in a wiki or send it to a colleague. Pass `--cdn` for a much smaller file
 that loads vis-network from the pinned CDN URL instead (needs internet on
-first view). `--open` launches the result in your default application.
+first view). The browser verifies the download against the bundled script's integrity hash.
+`--open` launches the result in your default application.
+
+In both HTML views, search by node name or ID. Press Enter for the first result, use Tab to
+reach other results and filters, or press Escape to dismiss suggestions.
 
 Mermaid output uses one `subgraph` per project/root when rendering merged
 graphs (`-A`); single-project renders stay flat. Very large graphs trigger a
@@ -848,6 +855,11 @@ independently: one that fails mid-walk is marked partial and left exactly as it
 was, while the other targets still sync.
 
 ### Redfish (BMC) Integration
+
+Redfish and NetBox accept links and redirects only on the configured scheme, host and effective
+port. If a reverse proxy rewrites URLs, configure it to return the same origin that `ic` uses.
+For Redfish sources with `endpoints`, live queries also check the node's URL against that list.
+Resync the source after changing endpoints.
 
 Import bare-metal inventory straight from the BMC (iDRAC, iLO, XClarity,
 OpenBMC) over standard HTTPS/JSON — no vendor SDK. Added in ic 0.4.0.
@@ -1149,6 +1161,10 @@ observability:
 ```
 
 ### Query Commands
+
+Prometheus status reports a failure if every metric request fails. With partial results, the CLI
+warns on stderr and keeps usable readings on stdout. In aggregated status JSON, check both
+`success` and `error` for each source. Missing or non-finite readings appear as `null`.
 
 ```bash
 # Quick status from all configured sources (sources are fetched concurrently,
@@ -1600,22 +1616,19 @@ IC_ROOT=/opt/infra-repo ic mcp serve --http --host 127.0.0.1 --port 8722
 The HTTP transport runs stateless (each request self-contained, survives
 client restarts and proxies).
 
-**Authentication.** Set `IC_MCP_AUTH_TOKEN` (or `--auth-token-file`, for a
-mounted secret) to require `Authorization: Bearer <token>` on every request;
-the comparison is constant-time. There is deliberately **no `--auth-token`
-flag** — argv is world-readable through `ps`. Add `--require-auth` in
-deployments so a missing or misspelled token aborts startup instead of
-silently serving the whole map:
+**Authentication.** Starting with 0.9.0, HTTP requires a bearer token when binding outside
+loopback. Set `IC_MCP_AUTH_TOKEN` or pass `--auth-token-file` with a mounted secret. Use a single
+printable ASCII token without whitespace. Send `Authorization: Bearer <token>` on every request.
+The file takes precedence, and the token stays out of command-line arguments.
 
 ```bash
-IC_MCP_AUTH_TOKEN="$(pwgen -s 23 1)" \
-  ic mcp serve --http --host 0.0.0.0 --port 8722 --require-auth
+ic mcp serve --http --host 127.0.0.1 --require-auth --auth-token-file /run/secrets/ic-mcp
 ```
 
-Without a token the endpoint is unauthenticated: anyone who can reach the port
-reads the full infrastructure map. Even with a token, bind to loopback or a
-trusted container network — the token is one secret, not a substitute for a
-network boundary.
+`--require-auth` enforces authentication even on loopback. For an isolated, trusted network,
+`--allow-unauthenticated` explicitly permits a remote listener without a token. Anyone who can
+reach that listener can read the map, query monitoring systems and add learnings. The flag
+never disables a configured token or overrides `--require-auth`.
 
 **TLS.** A bearer token on cleartext HTTP is only as private as the network it
 crosses: anyone who can capture the traffic replays it. Serve TLS with
@@ -1633,17 +1646,13 @@ tool servers and leaves other outbound TLS untouched). `--allow-host` entries
 are accepted for both `http://` and `https://` origins, so enabling TLS does
 not require re-listing names.
 
-A worked deployment of this — quadlet, host-generated token and certificate,
-Open WebUI group/model wiring, and the operational runbook — lives in the
-`sysinit/llm-stack` repo at `docs/INFRACONTEXT_MCP.md`.
-
 DNS-rebinding protection is on and accepts only localhost Host headers by
 default, so a client reaching the server by any other name (a container
 hostname, a service DNS name) gets **HTTP 421** until that name is allowed:
 
 ```bash
 ic mcp serve --http --host 0.0.0.0 --port 8722 \
-  --allow-host 'infra-mcp:*' --allow-host infra-mcp
+  --auth-token-file /run/secrets/ic-mcp --allow-host 'infra-mcp:*' --allow-host infra-mcp
 ```
 
 `--allow-host` is repeatable and keeps the loopback defaults; use the

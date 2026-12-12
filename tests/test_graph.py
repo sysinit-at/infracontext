@@ -1,9 +1,11 @@
 """Tests for infracontext.graph — analysis, query, and loader."""
 
 import networkx as nx
+from typer.testing import CliRunner
 
+from infracontext.cli.graph import app
 from infracontext.graph.analysis import calculate_impact, find_cycles, find_orphans, find_spofs
-from infracontext.graph.query import get_downstream, get_upstream
+from infracontext.graph.query import get_all_paths, get_downstream, get_upstream
 from infracontext.models.node import Node, NodeType
 from infracontext.models.relationship import Relationship, RelationshipFile, RelationshipType
 from infracontext.paths import ProjectPaths
@@ -55,11 +57,88 @@ class TestUpstreamDownstream:
         assert get_upstream(sample_graph, "nonexistent") == set()
         assert get_downstream(sample_graph, "nonexistent") == set()
 
+    def test_depth_limited_cycle_does_not_include_source(self):
+        graph = nx.DiGraph([("a", "b"), ("b", "a")])
+        assert get_upstream(graph, "a", max_depth=3) == {"b"}
+        assert get_downstream(graph, "a", max_depth=3) == {"b"}
+
+
+class TestGraphQueries:
+    def test_cli_prints_bracketed_node_names_literally(self, sample_graph, monkeypatch):
+        sample_graph.nodes["vm:web-01"]["name"] = "[prod] Web [/blue]"
+        monkeypatch.setattr("infracontext.cli.graph.require_project", lambda: "prod")
+        monkeypatch.setattr("infracontext.cli.graph.load_graph", lambda _: sample_graph)
+        result = CliRunner().invoke(app, ["analyze", "vm:web-01"])
+        assert result.exit_code == 0
+        assert "[prod] Web [/blue]" in result.output
+
+    def test_cli_render_reports_missing_directory(self, tmp_path, sample_graph, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("infracontext.cli.graph.require_project", lambda: "prod")
+        monkeypatch.setattr("infracontext.cli.graph.load_graph", lambda _: sample_graph)
+        result = CliRunner().invoke(app, ["render", "-f", "mermaid", "-o", "missing/[output].mmd"])
+        assert result.exit_code == 1
+        assert "missing/[output].mmd" in result.stderr
+
+    def test_shortest_paths_first_and_unreachable_target(self):
+        graph = nx.DiGraph([("a", "b"), ("b", "c"), ("a", "c")])
+        assert get_all_paths(graph, "a", "c", max_paths=1) == [["a", "c"]]
+        assert get_all_paths(graph, "a", "c", max_paths=0) == []
+        assert get_all_paths(graph, "c", "a") == []
+
+    def test_cli_path_depth_and_truncation(self, monkeypatch):
+        graph = nx.DiGraph()
+        for i in range(11):
+            nx.add_path(graph, ["vm:src", f"vm:hop{i}", "vm:dst"])
+        monkeypatch.setattr("infracontext.cli.graph.require_project", lambda: "prod")
+        monkeypatch.setattr("infracontext.cli.graph.load_graph", lambda _: graph)
+        args = ["analyze", "vm:src", "--paths-to", "vm:dst"]
+        limited = CliRunner().invoke(app, [*args, "--depth", "1"])
+        assert limited.exit_code == 0
+        assert "No paths found" in limited.output
+        result = CliRunner().invoke(app, [*args, "--depth", "2"])
+        assert result.exit_code == 0
+        assert result.output.count("vm:src ->") == 10
+        assert "first 10" in result.output
+
+    def test_cli_cycles_stops_after_one_extra_result(self, monkeypatch):
+        graph = nx.DiGraph([("a", "b"), ("b", "a")])
+
+        def fake_cycles(_graph):
+            yield ["a"]  # Self-loops are ignored.
+            for _ in range(11):
+                yield ["a", "b"]
+            raise AssertionError("CLI exhausted the cycle iterator")
+
+        monkeypatch.setattr(nx, "simple_cycles", fake_cycles)
+        monkeypatch.setattr("infracontext.cli.graph.require_project", lambda: "prod")
+        monkeypatch.setattr("infracontext.cli.graph.load_graph", lambda _: graph)
+        result = CliRunner().invoke(app, ["cycles"])
+        assert result.exit_code == 0
+        assert result.output.count("a -> b -> a") == 10
+        assert "first 10" in result.output
+
+    def test_cli_impact_counts_all_projects_and_qualifies_fuzzy_match(self, hotpath_env, monkeypatch):
+        graph = nx.DiGraph()
+        graph.add_edges_from((f"apps/vm:app{i}", "prod/vm:db-01") for i in range(20))
+        graph.add_edge("staging/vm:web", "prod/vm:db-01")
+        monkeypatch.setattr("infracontext.cli.graph.load_merged_graph", lambda: graph)
+        result = CliRunner().invoke(app, ["impact", "-A", "db-01"])
+        assert result.exit_code == 0
+        assert "Total affected: 21" in result.output
+        assert "Projects affected: 2" in result.output
+
 
 # ── find_spofs ────────────────────────────────────────────────────
 
 
 class TestFindSPOFs:
+    def test_failure_does_not_count_itself_or_propagate_back_through_a_cycle(self):
+        graph = nx.DiGraph([("a", "b"), ("b", "a"), ("c", "a"), ("c", "alternative")])
+        by_id = {s.node_id: s for s in find_spofs(graph, min_affected=1)}
+        assert by_id["a"].affected_nodes == ["b"]
+        assert by_id["b"].affected_nodes == ["a", "c"]
+
     def test_bridge_node_detected(self):
         """vm:db is a SPOF: app depends on it, no alternative."""
         g = nx.DiGraph()

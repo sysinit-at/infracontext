@@ -16,7 +16,7 @@ from infracontext.models.node import Node
 from infracontext.models.relationship import RelationshipFile
 from infracontext.runs import load_run_records
 from infracontext.sources.base import SyncStatus
-from infracontext.sources.netbox import NetBoxSource
+from infracontext.sources.netbox import NetBoxClient, NetBoxError, NetBoxSource
 from infracontext.storage import read_model, read_yaml, write_model, write_yaml
 
 
@@ -237,6 +237,40 @@ class TestConnection:
         p = plugin({f"{BASE}/api/status/": {"netbox-version": "4.1.0"}})
         asyncio.run(p.test_connection({"url": BASE, "token": "sekret", "verify_ssl": False}))
         assert p._session.headers_seen[-1].get("Authorization") == "Token sekret"
+
+
+class TestPagination:
+    @pytest.mark.parametrize(
+        "link",
+        [
+            "https://other.example.com/page",
+            "http://netbox.example.com/page",
+            "https://netbox.example.com:8443/page",
+            "//other.example.com/page",
+            "https://user@netbox.example.com/page",
+            "https://netbox.example.com:bad/page",
+        ],
+    )
+    def test_refuses_untrusted_next_before_sending_token(self, link):
+        session = _FakeSession({f"{BASE}/first": _page([], next_url=link)})
+        client = NetBoxClient(BASE, token="test-token", session=session)
+
+        with pytest.raises(NetBoxError, match="source URL"):
+            client.get_all("/first")
+
+        assert session.calls == [f"{BASE}/first"]
+
+    def test_stops_before_reading_the_same_page_twice(self):
+        session = _FakeSession({
+            f"{BASE}/first": _page([{"id": 1}], next_url="/second"),
+            f"{BASE}/second": _page([{"id": 2}], next_url=f"{BASE}:443/first#top"),
+        })
+        client = NetBoxClient(BASE, session=session)
+
+        with pytest.raises(NetBoxError, match="pagination loop"):
+            client.get_all("/first", max_items=3)
+
+        assert session.calls == [f"{BASE}/first", f"{BASE}/second"]
 
 
 # ── sync ───────────────────────────────────────────────────────────

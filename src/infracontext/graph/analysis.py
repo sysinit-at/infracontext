@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from heapq import nsmallest
+from itertools import islice
 from typing import TYPE_CHECKING
+
+from infracontext.graph.loader import unqualify_node_id
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -62,17 +66,8 @@ def find_spofs(
     Edge convention: ``source -> target`` means "source depends on target."
     A predecessor ``p`` of ``node_id`` is *dependency-orphaned* by removing
     ``node_id`` iff ``p`` has no other successor — i.e. ``node_id`` is its
-    only dependency. We then propagate via :func:`nx.ancestors` to count
-    everything transitively depending on those orphans.
-
-    Previous implementation copied the graph per node and ran
-    ``nx.has_path`` per outgoing edge of every predecessor, which is
-    O(V * (V + E + deg_in * deg_out * (V + E))). It was also semantically
-    weak: ``has_path(p, succ)`` after removing ``node_id`` is trivially
-    true when ``succ != node_id`` (the direct edge ``p -> succ`` still
-    exists), so the "alternative" check collapsed to "does ``p`` have
-    any successor besides ``node_id``" — exactly the simple out-degree
-    check we now do directly.
+    only dependency. Walk backwards from those orphans, stopping at
+    the failed node if there is a cycle.
 
     Args:
         graph: The infrastructure graph.
@@ -81,31 +76,20 @@ def find_spofs(
     Returns:
         SPOFResult list sorted by affected count descending.
     """
-    import networkx as nx
-
     spofs = []
-    # Cache ancestors so each subtree is walked at most once.
-    ancestors_cache: dict[str, set[str]] = {}
-
-    def _ancestors(n: str) -> set[str]:
-        cached = ancestors_cache.get(n)
-        if cached is None:
-            cached = nx.ancestors(graph, n)
-            ancestors_cache[n] = cached
-        return cached
-
     for node_id in graph.nodes():
-        orphaned = {
-            p
-            for p in graph.predecessors(node_id)
-            if graph.out_degree(p) == 1  # only successor is node_id
-        }
-        if not orphaned:
+        # A node with one successor can be orphaned only once. Caching its
+        # ancestors across candidates would use quadratic space on chains.
+        affected = {p for p in graph.predecessors(node_id) if p != node_id and graph.out_degree(p) == 1}
+        if not affected:
             continue
 
-        affected: set[str] = set(orphaned)
-        for p in orphaned:
-            affected.update(_ancestors(p))
+        pending = list(affected)
+        while pending:
+            for dependent in graph.predecessors(pending.pop()):
+                if dependent != node_id and dependent not in affected:
+                    affected.add(dependent)
+                    pending.append(dependent)
 
         if len(affected) < min_affected:
             continue
@@ -117,36 +101,30 @@ def find_spofs(
                 node_name=node_data.get("name", node_id),
                 node_type=node_data.get("type", "unknown"),
                 affected_count=len(affected),
-                affected_nodes=sorted(affected)[:10],  # Limit for display
+                affected_nodes=nsmallest(10, affected),
             )
         )
 
     return sorted(spofs, key=lambda s: s.affected_count, reverse=True)
 
 
-def find_cycles(graph: nx.DiGraph) -> list[CycleResult]:
-    """Find all circular dependencies in the infrastructure.
+def find_cycles(graph: nx.DiGraph, max_cycles: int | None = None) -> list[CycleResult]:
+    """Find circular dependencies in the infrastructure.
 
     Args:
         graph: The infrastructure graph
+        max_cycles: Stop after this many nontrivial cycles (default: all)
 
     Returns:
         List of CycleResult, each containing the nodes in the cycle
     """
     import networkx as nx
 
-    cycles = []
-
-    try:
-        # Find all simple cycles
-        for cycle in nx.simple_cycles(graph):
-            if len(cycle) > 1:  # Ignore self-loops
-                node_names = [graph.nodes[n].get("name", n) for n in cycle]
-                cycles.append(CycleResult(cycle=cycle, node_names=node_names))
-    except nx.NetworkXNoCycle:
-        pass
-
-    return cycles
+    cycles = (cycle for cycle in nx.simple_cycles(graph) if len(cycle) > 1)
+    return [
+        CycleResult(cycle=cycle, node_names=[graph.nodes[n].get("name", n) for n in cycle])
+        for cycle in islice(cycles, max_cycles)
+    ]
 
 
 def find_orphans(
@@ -214,7 +192,7 @@ def calculate_impact(graph: nx.DiGraph, node_id: str) -> dict:
     all_dependents = nx.ancestors(graph, node_id)
 
     # Applications affected (trace to application layer)
-    apps_affected = [n for n in all_dependents if graph.nodes[n].get("type") == "application"]
+    apps_affected = sum(graph.nodes[n].get("type") == "application" for n in all_dependents)
 
     return {
         "node_id": node_id,
@@ -222,8 +200,9 @@ def calculate_impact(graph: nx.DiGraph, node_id: str) -> dict:
         "node_type": node_data.get("type"),
         "direct_dependents": len(direct_dependents),
         "total_affected": len(all_dependents),
-        "applications_affected": len(apps_affected),
-        "affected_nodes": sorted(all_dependents)[:20],
+        "applications_affected": apps_affected,
+        "projects_affected": len({unqualify_node_id(n)[0] for n in all_dependents}),
+        "affected_nodes": nsmallest(20, all_dependents),
     }
 
 

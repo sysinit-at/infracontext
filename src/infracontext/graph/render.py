@@ -198,7 +198,8 @@ def _node_scope(graph_id: str, data: dict[str, Any]) -> str | None:
 # embeds the vendored bundle shipped in graph/assets/, which must match this
 # version. Bump deliberately: re-vendor the asset, re-verify its hash and
 # license, and update assets/README.md (see that file for the procedure).
-_VIS_VERSION = "9.1.9"
+_VIS_VERSION = "10.1.7"
+_VIS_INTEGRITY = "sha384-0X3aH0pV8htSY+aem8K/xXwuj2cOZ9bAKBSoqeEjsaADBkagvH/yszS+c5SsqEQw"
 _VIS_CDN = f"https://unpkg.com/vis-network@{_VIS_VERSION}/standalone/umd/vis-network.min.js"
 
 
@@ -267,7 +268,7 @@ def render_html(
 
     page = _HTML_TEMPLATE.format(
         title=html.escape(title),
-        styles=_HTML_STYLES,
+        styles=_HTML_STYLES + _GRAPH_CONTROLS_CSS,
         stats=stats,
         script_block=script,
     )
@@ -275,7 +276,7 @@ def render_html(
     vis_script = (
         f"<script>\n{_vis_bundle_js()}\n</script>"
         if inline_js
-        else f'<script src="{_VIS_CDN}"></script>'
+        else f'<script src="{_VIS_CDN}" integrity="{_VIS_INTEGRITY}" crossorigin="anonymous"></script>'
     )
     # The vis-network tag is substituted *after* str.format: the minified
     # bundle is full of braces that .format would misparse as fields. The
@@ -386,6 +387,82 @@ def _build_edge_legend(vis_edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+_GRAPH_CONTROLS_CSS = """<style>
+  .search-item, button[aria-pressed] { width: 100%; text-align: left; color: inherit;
+                                      border: none; background: transparent; font-family: inherit; }
+  button[aria-pressed="false"] { opacity: 0.45; text-decoration: line-through; }
+  button:focus-visible, #search:focus-visible { outline: 2px solid #91caff; outline-offset: -2px; opacity: 1; }
+  #search-status:not(:empty) { padding: 6px 12px; color: #b6c1d9; font-size: 12px; }
+  #search-results:empty { display: none; }
+</style>"""
+
+
+_GRAPH_CONTROLS_JS = """
+const searchInput = document.getElementById('search');
+function bindSearch(nodes, limit, extraMatch, drawRow, select) {
+  const results = document.getElementById('search-results');
+  const status = document.getElementById('search-status');
+  function dismiss() {
+    results.replaceChildren();
+    status.textContent = '';
+    searchInput.value = '';
+  }
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.toLowerCase().trim();
+    results.replaceChildren();
+    status.textContent = '';
+    if (!q) return;
+    for (const n of nodes) {
+      if (!(n.id.toLowerCase().includes(q) || n.label.toLowerCase().includes(q) || extraMatch(n, q))) continue;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'search-item';
+      row.title = n.id;
+      drawRow(row, n);
+      row.addEventListener('click', () => {
+        dismiss();
+        searchInput.focus();
+        select(n.id);
+      });
+      results.appendChild(row);
+      if (results.childElementCount === limit) break;
+    }
+    if (!results.childElementCount) status.textContent = 'No matching nodes';
+  });
+  function onKey(e) {
+    if (e.isComposing) return;
+    if (e.key === 'Enter' && e.target === searchInput) {
+      e.preventDefault();
+      results.firstElementChild?.click();
+    } else if (e.key === 'Escape' && searchInput.value) {
+      e.stopPropagation();  // Leave the selected 3D outage intact.
+      dismiss();
+      searchInput.focus();
+    }
+  }
+  searchInput.addEventListener('keydown', onKey);
+  results.addEventListener('keydown', onKey);
+  function dismissOutside(e) {
+    if (e.target !== searchInput && !results.contains(e.target)) dismiss();
+  }
+  document.addEventListener('click', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
+}
+
+function filterButton(update) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('aria-pressed', 'true');
+  button.addEventListener('click', () => {
+    const hide = button.getAttribute('aria-pressed') === 'true';
+    button.setAttribute('aria-pressed', String(!hide));
+    update(hide);
+  });
+  return button;
+}
+"""
+
+
 _HTML_STYLES = """<style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0f0f1a; color: #e0e0e0;
@@ -403,7 +480,7 @@ _HTML_STYLES = """<style>
             font-size: 13px; outline: none; }
   #search:focus { border-color: #4E79A7; }
   #search-results { max-height: 140px; overflow-y: auto; padding: 4px 12px;
-                    border-bottom: 1px solid #2a2a4e; display: none; }
+                    border-bottom: 1px solid #2a2a4e; }
   .search-item { padding: 4px 6px; cursor: pointer; border-radius: 4px;
                  font-size: 12px; white-space: nowrap; overflow: hidden;
                  text-overflow: ellipsis; }
@@ -428,7 +505,6 @@ _HTML_STYLES = """<style>
                  padding: 4px 0; cursor: pointer; border-radius: 4px;
                  font-size: 12px; user-select: none; }
   .legend-item:hover { background: #2a2a4e; padding-left: 4px; }
-  .legend-item.dimmed { opacity: 0.35; }
   .legend-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
   .legend-dash { width: 14px; height: 3px; border-radius: 2px; flex-shrink: 0; }
   #controls { padding: 10px 12px; border-bottom: 1px solid #2a2a4e;
@@ -632,56 +708,21 @@ network.on('click', params => {
   }
 });
 
-const searchInput = document.getElementById('search');
-const searchResults = document.getElementById('search-results');
-searchInput.addEventListener('input', () => {
-  const q = searchInput.value.toLowerCase().trim();
-  clearChildren(searchResults);
-  if (!q) { searchResults.style.display = 'none'; return; }
-  const matches = RAW_NODES.filter(n =>
-    n.label.toLowerCase().includes(q) || n._type.toLowerCase().includes(q)
-  ).slice(0, 25);
-  if (!matches.length) { searchResults.style.display = 'none'; return; }
-  searchResults.style.display = 'block';
-  matches.forEach(n => {
-    const el = document.createElement('div');
-    el.className = 'search-item';
-    el.textContent = n.label + '  (' + n._type + ')';
-    el.style.borderLeft = '3px solid ' + n.color.background;
-    el.style.paddingLeft = '8px';
-    el.addEventListener('click', () => {
-      focusNode(n.id);
-      searchResults.style.display = 'none';
-      searchInput.value = '';
-    });
-    searchResults.appendChild(el);
-  });
-});
-document.addEventListener('click', e => {
-  if (!searchResults.contains(e.target) && e.target !== searchInput)
-    searchResults.style.display = 'none';
-});
-
-const hiddenCategories = new Set();
-function toggleCategory(cat) {
-  if (hiddenCategories.has(cat)) hiddenCategories.delete(cat);
-  else hiddenCategories.add(cat);
-  document.querySelectorAll('.legend-item').forEach(el => {
-    if (el.dataset.cat === cat) el.classList.toggle('dimmed');
-  });
-  const hide = hiddenCategories.has(cat);
-  const updates = RAW_NODES
-    .filter(n => n._category === cat)
-    .map(n => ({ id: n.id, hidden: hide }));
-  nodesDS.update(updates);
-}
+""" + _GRAPH_CONTROLS_JS + """
+bindSearch(RAW_NODES, 25, (n, q) => n._type.toLowerCase().includes(q), (row, n) => {
+  row.textContent = n.label + '  (' + n._type + ')';
+  row.style.borderLeft = '3px solid ' + n.color.background;
+  row.style.paddingLeft = '8px';
+}, focusNode);
 
 const legendEl = document.getElementById('legend');
 LEGEND.forEach(c => {
-  const item = document.createElement('div');
+  const item = filterButton(hide => {
+    nodesDS.update(RAW_NODES
+      .filter(n => n._category === c.category)
+      .map(n => ({ id: n.id, hidden: hide })));
+  });
   item.className = 'legend-item';
-  item.dataset.cat = c.category;
-  item.addEventListener('click', () => toggleCategory(c.category));
 
   const dot = document.createElement('span');
   dot.className = 'legend-dot';
@@ -702,25 +743,14 @@ LEGEND.forEach(c => {
 });
 
 // ── relationship-type legend: click to hide/show edges of that type ──
-const hiddenRelations = new Set();
-function toggleRelation(rel) {
-  if (hiddenRelations.has(rel)) hiddenRelations.delete(rel);
-  else hiddenRelations.add(rel);
-  document.querySelectorAll('.edge-legend-item').forEach(el => {
-    if (el.dataset.rel === rel) el.classList.toggle('dimmed');
-  });
-  const hide = hiddenRelations.has(rel);
-  edgesDS.update(edgesDS.get()
-    .filter(e => (e._relation || 'other') === rel)
-    .map(e => ({ id: e.id, hidden: hide })));
-}
-
 const edgeLegendEl = document.getElementById('edge-legend');
 EDGE_LEGEND.forEach(c => {
-  const item = document.createElement('div');
+  const item = filterButton(hide => {
+    edgesDS.update(edgesDS.get()
+      .filter(e => (e._relation || 'other') === c.relation)
+      .map(e => ({ id: e.id, hidden: hide })));
+  });
   item.className = 'legend-item edge-legend-item';
-  item.dataset.rel = c.relation;
-  item.addEventListener('click', () => toggleRelation(c.relation));
 
   const dot = document.createElement('span');
   dot.className = 'legend-dash';
@@ -760,8 +790,10 @@ __VIS_SCRIPT__
     <div class="stats">{stats}</div>
   </div>
   <div id="search-wrap">
-    <input id="search" type="text" placeholder="Search nodes…" autocomplete="off">
+    <input id="search" type="text" placeholder="Search name, ID, type…" autocomplete="off"
+           aria-label="Search nodes by name, ID or type" aria-controls="search-results">
   </div>
+  <div id="search-status" role="status"></div>
   <div id="search-results"></div>
   <div id="controls">
     <button id="layout-btn" type="button">hierarchical layout</button>

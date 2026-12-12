@@ -34,10 +34,9 @@ object, never that captured buffer -- so capturing a reused CLI path's output
 during a tool call cannot interleave with or corrupt the protocol stream. The
 startup banner is written to stderr for the same reason.
 
-Tool handlers are synchronous. An MCP stdio client drives one request at a
-time, so the brief stdout-capture windows never overlap; and even if they did,
-the transport's buffer is untouched, so the worst case is a bounded, in-process
-capture -- never a corrupted wire.
+The SDK runs synchronous handlers in worker threads. Serialize the windows
+that redirect process-wide stdout so concurrent requests cannot read each
+other's results. Monitoring sources still run concurrently within a query.
 """
 
 from __future__ import annotations
@@ -46,10 +45,16 @@ import contextlib
 import hmac
 import io
 import json
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError as ToolError
+
+from infracontext import __version__
+
 if TYPE_CHECKING:  # Import only for type checkers; never at runtime module load.
-    from mcp.server.fastmcp import FastMCP
+    from infracontext.cli.describe import _NodeTarget
 
 SERVER_NAME = "infracontext"
 TOOL_NAMES = (
@@ -64,8 +69,7 @@ TOOL_NAMES = (
 )
 
 
-class ToolError(RuntimeError):
-    """A tool could not complete. FastMCP maps this to a clean tool error."""
+_CAPTURE_LOCK = Lock()
 
 
 def _captured(call: Any, *, on_exit: str) -> str:
@@ -80,7 +84,7 @@ def _captured(call: Any, *, on_exit: str) -> str:
     import typer
 
     buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
+    with _CAPTURE_LOCK, contextlib.redirect_stdout(buffer):
         try:
             call()
         except typer.Exit as exit_signal:
@@ -89,17 +93,20 @@ def _captured(call: Any, *, on_exit: str) -> str:
     return buffer.getvalue().strip()
 
 
-def _parse_json(payload: str, *, what: str) -> Any:
+def _parse_json[T](payload: str, expected: type[T], *, what: str) -> T:
     """Parse a captured JSON payload, or raise a clear ToolError."""
     if not payload:
         raise ToolError(f"{what} produced no output.")
     try:
-        return json.loads(payload)
+        value = json.loads(payload)
     except json.JSONDecodeError as err:
-        raise ToolError(f"{what} produced unparseable output: {payload[:200]}") from err
+        raise ToolError(f"{what} produced invalid JSON.") from err
+    if not isinstance(value, expected):
+        raise ToolError(f"{what} expected a {expected.__name__} result, got {type(value).__name__}.")
+    return value
 
 
-def find_node(query: str, all_roots: bool = False) -> list[dict]:
+def find_node(query: str, all_roots: bool = False) -> list[dict[str, Any]]:
     """Find infrastructure nodes by name, domain, IP, SSH alias, or ID.
 
     Fuzzy-searches the active project (or, with ``all_roots``, every local
@@ -126,14 +133,14 @@ def find_node(query: str, all_roots: bool = False) -> list[dict]:
         ),
         on_exit=f"Could not search for {query!r}.",
     )
-    return _parse_json(output, what="find_node")
+    return _parse_json(output, list, what="find_node")
 
 
 def get_context(
     node_id: str,
     include_relationships: bool = True,
     include_learnings: bool = True,
-) -> dict:
+) -> dict[str, Any]:
     """Get full triage context for a node.
 
     Returns the same structured context ``ic describe node context`` emits:
@@ -162,10 +169,10 @@ def get_context(
         ),
         on_exit=f"Node {node_id!r} not found.",
     )
-    return _parse_json(output, what="get_context")
+    return _parse_json(output, dict, what="get_context")
 
 
-def query_status(node_id: str) -> dict:
+def query_status(node_id: str) -> dict[str, Any]:
     """Query all configured monitoring sources for a node.
 
     Fetches Prometheus, CheckMK, Loki (recent errors), Monit, and any imported
@@ -190,10 +197,10 @@ def query_status(node_id: str) -> dict:
         lambda: cli_query_status(node_id, output_json=True),
         on_exit=f"Could not query status for {node_id!r}.",
     )
-    return _park_oversized_sources(_parse_json(output, what="query_status"))
+    return _park_oversized_sources(_parse_json(output, dict, what="query_status"))
 
 
-def _park_oversized_sources(doc: Any) -> Any:
+def _park_oversized_sources[T](doc: T) -> T:
     """Replace oversized per-source ``data`` payloads with parked pointers.
 
     Per-source (not whole-document) granularity keeps small sources inline
@@ -213,7 +220,7 @@ def _park_oversized_sources(doc: Any) -> Any:
     return doc
 
 
-def parked_schema(file: str) -> dict:
+def parked_schema(file: str) -> dict[str, Any]:
     """Show the structure of a parked query payload.
 
     Returns a recursive outline (keys, types, array lengths, string sizes) of
@@ -235,7 +242,7 @@ def parked_schema(file: str) -> dict:
         raise ToolError(str(err)) from err
 
 
-def parked_grep(file: str, pattern: str, context: int = 2, max_matches: int = 50) -> dict:
+def parked_grep(file: str, pattern: str, context: int = 2, max_matches: int = 50) -> dict[str, Any]:
     """Search a parked query payload with a regex.
 
     Scans the pretty-printed JSON line by line and returns matching lines with
@@ -261,7 +268,7 @@ def parked_grep(file: str, pattern: str, context: int = 2, max_matches: int = 50
         raise ToolError(str(err)) from err
 
 
-def parked_slice(file: str, start: int, end: int) -> dict:
+def parked_slice(file: str, start: int, end: int) -> dict[str, Any]:
     """Read a line range from a parked query payload.
 
     Args:
@@ -283,7 +290,7 @@ def parked_slice(file: str, start: int, end: int) -> dict:
         raise ToolError(str(err)) from err
 
 
-def parked_get(file: str, path: str, offset: int = 0, limit: int = 0) -> dict:
+def parked_get(file: str, path: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
     """Extract a nested value from a parked query payload by dotted path.
 
     Args:
@@ -317,7 +324,7 @@ def add_learning(
     finding: str,
     context: str = "mcp",
     source: str = "agent",
-) -> dict:
+) -> dict[str, Any]:
     """Record a learning on a node.
 
     Learnings are durable findings that accumulate on a node's living document
@@ -366,7 +373,7 @@ def add_learning(
     }
 
 
-def _resolve_target(query: str, *, require_writable: bool = False):
+def _resolve_target(query: str, *, require_writable: bool = False) -> _NodeTarget:
     """Resolve a node query to a ``describe._NodeTarget`` without printing.
 
     Reuses the shared CLI resolver (exact ``type:slug``, fuzzy, and qualified
@@ -379,7 +386,7 @@ def _resolve_target(query: str, *, require_writable: bool = False):
     from infracontext.cli.resolve import resolve_node_or_exit
 
     buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
+    with _CAPTURE_LOCK, contextlib.redirect_stdout(buffer):
         try:
             return resolve_node_or_exit(query, require_writable=require_writable)
         except typer.Exit as exit_signal:
@@ -387,16 +394,9 @@ def _resolve_target(query: str, *, require_writable: bool = False):
             raise ToolError(detail or f"Could not resolve node {query!r}.") from exit_signal
 
 
-def build_server() -> FastMCP:
-    """Construct the FastMCP server with all infracontext tools registered.
-
-    Importing this function's body pulls in the ``mcp`` package, so callers
-    that must tolerate a base install (without the ``mcp`` extra) should guard
-    the import -- see ``infracontext.cli.mcp``.
-    """
-    from mcp.server.fastmcp import FastMCP
-
-    server = FastMCP(SERVER_NAME)
+def build_server() -> MCPServer[Any]:
+    """Build the optional MCP server, loaded only when the CLI starts serving."""
+    server: MCPServer[Any] = MCPServer(SERVER_NAME, version=__version__)
     server.add_tool(find_node)
     server.add_tool(get_context)
     server.add_tool(query_status)
@@ -423,18 +423,17 @@ class BearerAuthMiddleware:
 
     def __init__(self, app: Any, token: str) -> None:
         self.app = app
-        self._token = token
+        self._token = token.encode("ascii")
 
     @staticmethod
-    def _presented(scope: dict) -> str:
-        for name, value in scope.get("headers") or []:
-            if name.lower() == b"authorization":
-                header = value.decode("latin-1")
-                scheme, _, credential = header.partition(" ")
-                return credential.strip() if scheme.lower() == "bearer" else ""
-        return ""
+    def _presented(scope: dict[str, Any]) -> bytes:
+        values = [value for name, value in scope.get("headers", []) if name.lower() == b"authorization"]
+        if len(values) != 1:
+            return b""
+        scheme, _, credential = values[0].partition(b" ")
+        return credential.strip() if scheme.lower() == b"bearer" else b""
 
-    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
@@ -477,8 +476,11 @@ def resolve_auth_token(token_file: str | None = None) -> str | None:
         token = Path(token_file).read_text(encoding="utf-8").strip()
         if not token:
             raise ValueError(f"Auth token file {token_file!r} is empty")
-        return token
-    return os.environ.get("IC_MCP_AUTH_TOKEN", "").strip() or None
+    else:
+        token = os.environ.get("IC_MCP_AUTH_TOKEN", "").strip()
+    if token and not all("!" <= char <= "~" for char in token):
+        raise ValueError("Expected one printable ASCII token without whitespace.")
+    return token or None
 
 
 def run_stdio() -> None:
@@ -529,28 +531,13 @@ def run_streamable_http(
     from mcp.server.transport_security import TransportSecuritySettings
 
     server = build_server()
-    server.settings.host = host
-    server.settings.port = port
-    server.settings.stateless_http = True
-    if allowed_hosts:
-        # Keep the secure loopback defaults and add the operator's names, for
-        # both Host (allowed_hosts) and Origin (allowed_origins) checks. Both
-        # schemes are listed: the same name is reached over https once TLS is
-        # on, and an Origin allowlist that only knows http would reject it.
-        base_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
-        base_origins = [
-            f"{scheme}://{h}"
-            for scheme in ("http", "https")
-            for h in ("127.0.0.1:*", "localhost:*", "[::1]:*")
-        ]
-        extra_origins = [
-            f"{scheme}://{h}" for scheme in ("http", "https") for h in allowed_hosts
-        ]
-        server.settings.transport_security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=base_hosts + allowed_hosts,
-            allowed_origins=base_origins + extra_origins,
-        )
+    # Explicit even on non-loopback binds, where SDK defaults may differ.
+    hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*", *(allowed_hosts or [])]
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=[f"{scheme}://{name}" for scheme in ("http", "https") for name in hosts],
+    )
     # Stdout is not protocol-owned over HTTP, but tool handlers still capture
     # it (see _captured); the banner keeps to stderr for symmetry with stdio.
     import sys
@@ -562,7 +549,7 @@ def run_streamable_http(
     # and starts uvicorn in one step, leaving nowhere to wrap the ASGI app.
     # Non-HTTP scopes (lifespan) still reach the inner app, so the session
     # manager starts normally.
-    app: Any = server.streamable_http_app()
+    app: Any = server.streamable_http_app(host=host, stateless_http=True, transport_security=security)
     if auth_token:
         app = BearerAuthMiddleware(app, auth_token)
     auth_state = "bearer token required" if auth_token else "UNAUTHENTICATED"

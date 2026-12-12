@@ -23,6 +23,7 @@ _PACKAGE_DIR = Path(__file__).resolve().parent
 _CANDIDATES = {
     "agents": (_PACKAGE_DIR / "data" / "agents", _PACKAGE_DIR.parents[1] / "agents"),
     "commands": (_PACKAGE_DIR / "data" / "commands", _PACKAGE_DIR.parents[1] / "commands"),
+    "server-triage": (_PACKAGE_DIR / "data" / "server-triage", _PACKAGE_DIR.parents[1] / "server-triage"),
 }
 
 

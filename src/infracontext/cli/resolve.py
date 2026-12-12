@@ -16,18 +16,24 @@ during an incident without forcing the operator to type the full ``vm:web-01``.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from infracontext.cli import require_environment, require_project
 from infracontext.models.node import Node
 from infracontext.paths import ProjectPaths
 
+if TYPE_CHECKING:
+    from infracontext.cli.describe import _NodeTarget
+
 console = Console()
 
 
-def resolve_node_or_exit(query: str, *, require_writable: bool = False):
+def resolve_node_or_exit(query: str, *, require_writable: bool = False) -> _NodeTarget:
     """Resolve a node query to a ``_NodeTarget`` or exit with a clear error.
 
     ``query`` containing ``:`` is treated as an exact address (fast path,
@@ -57,7 +63,8 @@ def resolve_node_or_exit(query: str, *, require_writable: bool = False):
     paths = ProjectPaths.for_project(project, environment)
 
     matches: list[tuple[Node, str]] = []
-    for node in _iter_all_nodes(paths, environment, project):
+    nodes = _iter_all_nodes(paths, environment, project)
+    for node in nodes:
         ok, reason = _node_matches_query(node, query)
         if ok:
             matches.append((node, reason))
@@ -74,12 +81,12 @@ def resolve_node_or_exit(query: str, *, require_writable: bool = False):
         )
 
     if len(matches) > 1:
-        table = Table(title=f"Multiple nodes match '{query}'")
+        table = Table(title=f"Multiple nodes match '{escape(query)}'")
         table.add_column("ID", style="cyan")
         table.add_column("Name")
         table.add_column("Matched on")
         for node, reason in matches:
-            table.add_row(node.id, node.name, reason)
+            table.add_row(node.id, escape(node.name), escape(reason))
         console.print(table)
         console.print(
             "[yellow]Be more specific, or use the exact 'type:slug' ID.[/yellow]"
@@ -87,8 +94,8 @@ def resolve_node_or_exit(query: str, *, require_writable: bool = False):
         raise typer.Exit(1)
 
     # Zero matches — offer a did-you-mean over the project's node IDs/slugs.
-    console.print(f"[red]No node matches '{query}' in project '{project}'.[/red]")
-    if suggestions := _suggest_nodes(query, paths, environment, project):
+    console.print(f"[red]No node matches '{escape(query)}' in project '{project}'.[/red]")
+    if suggestions := _suggest_nodes(query, nodes):
         console.print(f"[yellow]Did you mean: {', '.join(suggestions)}?[/yellow]")
     else:
         console.print(
@@ -97,16 +104,9 @@ def resolve_node_or_exit(query: str, *, require_writable: bool = False):
     raise typer.Exit(1)
 
 
-def _suggest_nodes(query: str, paths: ProjectPaths, environment, project) -> list[str]:
+def _suggest_nodes(query: str, nodes: list[Node]) -> list[str]:
     """Suggest node IDs close to ``query`` for a failed fuzzy lookup."""
     from difflib import get_close_matches
-
-    from infracontext.cli.describe import _iter_all_nodes
-
-    try:
-        nodes = _iter_all_nodes(paths, environment, project)
-    except Exception:
-        return []
 
     # Match against both slugs and full IDs so "web" surfaces "vm:web-01"
     # whether the operator was thinking of the slug or the address.

@@ -25,6 +25,7 @@ from infracontext.graph.render import (
     render_mermaid,
     render_svg,
 )
+from infracontext.graph.render3d import render_html_3d
 
 _HAS_MATPLOTLIB = importlib.util.find_spec("matplotlib") is not None
 
@@ -209,6 +210,24 @@ class TestEdgeTypeStyles:
 
 
 class TestRenderHTML:
+    @pytest.mark.parametrize("renderer", [render_html, render_html_3d])
+    def test_keyboard_search_and_toggle_buttons(self, renderer, tmp_path):
+        out = tmp_path / "interactive.html"
+        renderer(_sample_graph(), out)
+        body = out.read_text(encoding="utf-8")
+        # Inspect the app script only, excluding any vendored JavaScript.
+        script = body.rsplit("<script>", 1)[1]
+        assert 'aria-controls="search-results"' in body
+        assert 'role="status"' in body
+        assert ":focus-visible" in body
+        assert "No matching nodes" in script
+        assert "n.id.toLowerCase().includes(q)" in script
+        assert "e.key === 'Enter'" in script
+        assert "e.key === 'Escape'" in script
+        assert "document.createElement('button')" in script
+        assert "setAttribute('aria-pressed'" in script
+        assert script.count("= filterButton(") == 2  # categories and relationships
+
     def test_writes_file(self, tmp_path):
         out = tmp_path / "graph.html"
         render_html(_sample_graph(), out)
@@ -369,7 +388,11 @@ class TestRenderHTMLSelfContained:
         out = tmp_path / "g.html"
         render_html(_sample_graph(), out, inline_js=False)
         body = out.read_text(encoding="utf-8")
-        assert f'<script src="{_VIS_CDN}"></script>' in body
+        import base64
+        import hashlib
+
+        digest = base64.b64encode(hashlib.sha384(_vis_bundle_js().encode()).digest()).decode()
+        assert f'<script src="{_VIS_CDN}" integrity="sha384-{digest}" crossorigin="anonymous"></script>' in body
         assert _vis_bundle_js() not in body
 
     def test_node_named_like_vis_placeholder_survives_as_data(self, tmp_path):
@@ -947,4 +970,4 @@ class TestRenderCLI:
         assert result.exit_code == 0, result.output
         from infracontext.graph.render import _VIS_CDN
 
-        assert f'<script src="{_VIS_CDN}"></script>' in out.read_text(encoding="utf-8")
+        assert f'<script src="{_VIS_CDN}"' in out.read_text(encoding="utf-8")

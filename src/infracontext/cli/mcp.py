@@ -10,6 +10,7 @@ only after the optional dependency is confirmed present.
 from __future__ import annotations
 
 import os
+from ipaddress import ip_address
 from typing import Annotated
 
 import typer
@@ -21,6 +22,15 @@ _MISSING_MCP_MESSAGE = (
     "  installed as a uv tool:  uv tool install --force '<path-to-checkout>[mcp]'\n"
     "  running from a checkout: uv sync --extra mcp"
 )
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @app.command()
@@ -48,15 +58,12 @@ def serve(
         str,
         typer.Option(
             "--host",
-            help="Bind address for --http. Unless a bearer token is "
-            "configured (IC_MCP_AUTH_TOKEN / --auth-token-file) the endpoint "
-            "is unauthenticated: bind only to loopback or a trusted container "
-            "network, never a public interface.",
+            help="Bind address for --http. Non-loopback listeners require a bearer token by default.",
         ),
     ] = "127.0.0.1",
     port: Annotated[
         int,
-        typer.Option("--port", help="TCP port for --http."),
+        typer.Option("--port", min=1, max=65535, help="TCP port for --http."),
     ] = 8722,
     allow_host: Annotated[
         list[str] | None,
@@ -90,6 +97,13 @@ def serve(
         str | None,
         typer.Option("--tls-key", help="PEM private key matching --tls-cert."),
     ] = None,
+    allow_unauthenticated: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unauthenticated",
+            help="Allow HTTP without a token outside loopback on a trusted network. Anyone with access can use all tools.",
+        ),
+    ] = False,
     require_auth: Annotated[
         bool,
         typer.Option(
@@ -151,6 +165,13 @@ def serve(
         except (OSError, ValueError) as e:
             typer.echo(f"Could not read the auth token: {e}", err=True)
             raise typer.Exit(1) from None
+        if not token and not require_auth and not allow_unauthenticated and not _is_loopback(host):
+            typer.echo(
+                "Refusing unauthenticated HTTP outside loopback. Set IC_MCP_AUTH_TOKEN, use --auth-token-file, "
+                "or explicitly pass --allow-unauthenticated on a trusted network.",
+                err=True,
+            )
+            raise typer.Exit(1)
         if require_auth and not token:
             typer.echo(
                 "--require-auth was given but no bearer token is configured "

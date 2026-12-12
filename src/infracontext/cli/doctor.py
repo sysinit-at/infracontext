@@ -769,7 +769,7 @@ def _check_project(slug: str, environment: EnvironmentPaths, report: DoctorRepor
     all_node_ids: set[str] = set()
 
     # Check all node files
-    if paths.nodes_dir.exists():
+    if paths.nodes_dir.is_dir():
         for node_type_dir in paths.nodes_dir.iterdir():
             if not node_type_dir.is_dir():
                 continue
@@ -799,6 +799,14 @@ def _check_project(slug: str, environment: EnvironmentPaths, report: DoctorRepor
                             )
                         nodes.append((node_file, node))
                         all_node_ids.add(node.id)
+    elif paths.nodes_dir.exists():
+        report.add(
+            Severity.ERROR,
+            "nodes_path",
+            f"Project '{slug}' needs a directory at nodes/.",
+            file=paths.nodes_dir,
+            suggestion="Move the file aside and create a nodes/ directory.",
+        )
 
     # Check relationships
     relationships: list[Relationship] = []
@@ -930,7 +938,7 @@ def _check_external_roots(environment: EnvironmentPaths, report: DoctorReport) -
             paths = ProjectPaths.for_project(slug, environment)
         except Exception:
             continue
-        if not paths.nodes_dir.exists():
+        if not paths.nodes_dir.is_dir():
             continue
         for type_dir in paths.nodes_dir.iterdir():
             if not type_dir.is_dir():
@@ -982,7 +990,7 @@ def _check_external_roots(environment: EnvironmentPaths, report: DoctorReport) -
                 ext_paths = ProjectPaths.for_project(ext_project, resolved.environment)
             except Exception:
                 continue
-            if not ext_paths.nodes_dir.exists():
+            if not ext_paths.nodes_dir.is_dir():
                 continue
             for type_dir in ext_paths.nodes_dir.iterdir():
                 if not type_dir.is_dir():
@@ -1159,7 +1167,7 @@ def doctor(
                 for i in report.issues
             ],
         }
-        console.print(json.dumps(output, indent=2))
+        print(json.dumps(output, indent=2))
     else:
         _display_report(report)
 

@@ -15,7 +15,7 @@ from rich.table import Table
 from infracontext.cli import require_environment, require_project
 from infracontext.cli.completion import complete_node_id
 from infracontext.cli.resolve import resolve_node_or_exit
-from infracontext.config import get_active_project, set_active_project
+from infracontext.config import ConfigError, get_active_project, set_active_project
 from infracontext.models.node import COMPUTE_NODE_TYPES, Learning, Node, NodeType, slugify
 from infracontext.overrides import get_node_overrides
 from infracontext.paths import (
@@ -93,6 +93,15 @@ def _project_slug_or_exit(value: str) -> str:
         return validate_project_slug(value)
     except InvalidProjectSlugError as e:
         console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1) from None
+
+
+def _set_active_project_or_exit(slug: str | None) -> None:
+    """Report configuration and filesystem errors without interpreting YAML as markup."""
+    try:
+        set_active_project(slug)
+    except (ConfigError, StorageError, OSError) as exc:
+        typer.echo(str(exc), err=True)
         raise typer.Exit(1) from None
 
 
@@ -344,7 +353,7 @@ def project_create(
     console.print(f"[green]Created project '{slug}'[/green]")
 
     if switch:
-        set_active_project(slug)
+        _set_active_project_or_exit(slug)
         console.print(f"[green]Switched to project '{slug}'[/green]")
 
 
@@ -353,6 +362,7 @@ def project_switch(
     name: Annotated[str, typer.Argument(help="Project name to switch to")],
 ) -> None:
     """Switch to a different project."""
+    require_environment()
     slug = _project_slug_or_exit(name.lower().replace(" ", "-"))
     if not project_exists(slug):
         from infracontext.cli import _suggest_projects
@@ -362,7 +372,7 @@ def project_switch(
             console.print(f"[yellow]Did you mean: {', '.join(suggestions)}?[/yellow]")
         raise typer.Exit(1)
 
-    set_active_project(slug)
+    _set_active_project_or_exit(slug)
     console.print(f"[green]Switched to project '{slug}'[/green]")
 
 
@@ -403,7 +413,7 @@ def project_delete(
     shutil.rmtree(paths.root)
 
     if get_active_project() == slug:
-        set_active_project(None)
+        _set_active_project_or_exit(None)
 
     console.print(f"[green]Deleted project '{slug}'[/green]")
 
@@ -418,7 +428,7 @@ def _iter_all_nodes(
 ) -> list[Node]:
     """Iterate all nodes in the project, applying local overrides."""
     nodes = []
-    if not paths.nodes_dir.exists():
+    if not paths.nodes_dir.is_dir():
         return nodes
     for type_dir in sorted(paths.nodes_dir.iterdir()):
         if not type_dir.is_dir():
@@ -670,7 +680,7 @@ def node_list(
                     paths = ProjectPaths.for_project(project_slug, env)
                 except Exception:
                     continue
-                if not paths.nodes_dir.exists():
+                if not paths.nodes_dir.is_dir():
                     continue
 
                 for type_dir in sorted(paths.nodes_dir.iterdir()):
@@ -716,7 +726,7 @@ def node_list(
     paths = ProjectPaths.for_project(project, environment)
 
     nodes: list[Node] = []
-    if paths.nodes_dir.exists():
+    if paths.nodes_dir.is_dir():
         for type_dir in sorted(paths.nodes_dir.iterdir()):
             if not type_dir.is_dir():
                 continue

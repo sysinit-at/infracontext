@@ -30,7 +30,7 @@ def complete_node_id(incomplete: str) -> list[str]:
             return []
 
         paths = ProjectPaths.for_project(project, environment)
-        if not paths.nodes_dir.exists():
+        if not paths.nodes_dir.is_dir():
             return []
 
         needle = incomplete.lower()

@@ -117,6 +117,18 @@ class TestProjectPathsForProject:
         with pytest.raises(InvalidProjectSlugError, match="escapes"):
             ProjectPaths.for_project("evil", tmp_environment)
 
+    @pytest.mark.parametrize("slug", ["alias", "alias/prod"])
+    def test_project_symlink_cannot_select_a_sibling(self, tmp_environment, slug):
+        projects = tmp_environment.projects_dir
+        ProjectPaths.for_project("real", tmp_environment).ensure_dirs()
+        ProjectPaths.for_project("real/prod", tmp_environment).ensure_dirs()
+        (projects / "alias").symlink_to(projects / "real", target_is_directory=True)
+
+        with pytest.raises(InvalidProjectSlugError, match="symlink"):
+            ProjectPaths.for_project(slug, tmp_environment)
+        assert not project_exists(slug, tmp_environment)
+        assert list_projects(tmp_environment) == ["real", "real/prod"]
+
     def test_node_file_path(self, tmp_environment):
         paths = ProjectPaths.for_project("test", tmp_environment)
         nf = paths.node_file("vm", "web-01")
@@ -173,6 +185,19 @@ class TestListProjects:
             p.ensure_dirs()
         projects = list_projects(tmp_environment)
         assert set(projects) == {"alpha", "beta"}
+
+    def test_relationships_only_project_survives_checkout(self, tmp_environment):
+        # Git does not preserve the empty nodes/ folder of a new project.
+        project = ProjectPaths.for_project("org/staging", tmp_environment)
+        project.root.mkdir(parents=True)
+        project.relationships_yaml.write_text("relationships: []\n")
+        assert project_exists("org/staging", tmp_environment)
+        assert list_projects(tmp_environment) == ["org/staging"]
+
+    def test_ignores_invalid_slugs_and_nested_data(self, tmp_project, tmp_environment):
+        (tmp_project.attachments_dir / "vm" / "web" / "nodes").mkdir(parents=True)
+        (tmp_environment.projects_dir / "invalid name" / "nodes").mkdir(parents=True)
+        assert list_projects(tmp_environment) == ["testproject"]
 
 
 class TestProjectExists:

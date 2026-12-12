@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from infracontext.cli import require_environment, require_project
@@ -26,6 +27,7 @@ from infracontext.graph.render import (
 app = typer.Typer(no_args_is_help=True)
 console = Console()
 err_console = Console(stderr=True)
+_PREVIEW_LIMIT = 10
 
 
 class RenderFormat(StrEnum):
@@ -59,8 +61,8 @@ def analyze(
     ],
     upstream: Annotated[bool, typer.Option("--upstream", "-u", help="Show upstream dependencies")] = False,
     downstream: Annotated[bool, typer.Option("--downstream", "-d", help="Show downstream dependents")] = False,
-    paths_to: Annotated[str | None, typer.Option("--paths-to", help="Find all paths to another node")] = None,
-    depth: Annotated[int | None, typer.Option("--depth", help="Maximum traversal depth")] = None,
+    paths_to: Annotated[str | None, typer.Option("--paths-to", help="Show up to 10 shortest paths to another node")] = None,
+    depth: Annotated[int | None, typer.Option("--depth", min=0, help="Maximum number of edges to traverse")] = None,
 ) -> None:
     """Analyze node dependencies and relationships."""
     # A bare query is fuzzy-resolved against the active project; an explicit
@@ -71,11 +73,11 @@ def analyze(
     graph = load_graph(project)
 
     if node_id not in graph:
-        console.print(f"[red]Node '{node_id}' not found.[/red]")
+        console.print(f"Node '{node_id}' not found.", style="red", markup=False)
         raise typer.Exit(1)
 
     node_data = graph.nodes[node_id]
-    console.print(f"[bold]Analyzing: {node_data.get('name', node_id)}[/bold] ({node_id})")
+    console.print(f"[bold]Analyzing: {escape(node_data.get('name', node_id))}[/bold] ({node_id})")
     console.print()
 
     # If no specific option, show both
@@ -89,7 +91,7 @@ def analyze(
         if up_nodes:
             for n in sorted(up_nodes):
                 n_data = graph.nodes[n]
-                console.print(f"  - {n_data.get('name', n)} ({n})")
+                console.print(f"  - {n_data.get('name', n)} ({n})", markup=False)
         else:
             console.print("  [dim]None[/dim]")
         console.print()
@@ -100,20 +102,21 @@ def analyze(
         if down_nodes:
             for n in sorted(down_nodes):
                 n_data = graph.nodes[n]
-                console.print(f"  - {n_data.get('name', n)} ({n})")
+                console.print(f"  - {n_data.get('name', n)} ({n})", markup=False)
         else:
             console.print("  [dim]None[/dim]")
         console.print()
 
     if paths_to:
         if paths_to not in graph:
-            console.print(f"[red]Target node '{paths_to}' not found.[/red]")
+            console.print(f"Target node '{paths_to}' not found.", style="red", markup=False)
             raise typer.Exit(1)
 
-        paths = get_all_paths(graph, node_id, paths_to)
-        console.print(f"[cyan]Paths to {paths_to} ({len(paths)}):[/cyan]")
+        paths = get_all_paths(graph, node_id, paths_to, max_paths=_PREVIEW_LIMIT + 1, max_depth=depth)
+        count = f"first {_PREVIEW_LIMIT}" if len(paths) > _PREVIEW_LIMIT else str(len(paths))
+        console.print(f"[cyan]Paths to {paths_to} ({count}):[/cyan]")
         if paths:
-            for i, path in enumerate(paths, 1):
+            for i, path in enumerate(paths[:_PREVIEW_LIMIT], 1):
                 path_str = " -> ".join(path)
                 console.print(f"  {i}. {path_str}")
         else:
@@ -139,18 +142,19 @@ def impact(
     # IDs (which contain ':') pass through unchanged — including the
     # ``project/type:slug`` form used under --all-projects.
     if ":" not in node_id:
-        node_id = resolve_node_or_exit(node_id).node_id
+        match = resolve_node_or_exit(node_id)
+        node_id = f"{match.project}/{match.node_id}" if all_projects else match.node_id
     graph = _load_graph(all_projects)
 
     if node_id not in graph:
-        console.print(f"[red]Node '{node_id}' not found.[/red]")
+        console.print(f"Node '{node_id}' not found.", style="red", markup=False)
         if all_projects:
             console.print("[dim]With --all-projects, use qualified IDs: project/type:slug[/dim]")
         raise typer.Exit(1)
 
     result = calculate_impact(graph, node_id)
 
-    console.print(f"[bold]Impact Analysis: {result['node_name']}[/bold] ({result['node_id']})")
+    console.print(f"[bold]Impact Analysis: {escape(result['node_name'])}[/bold] ({result['node_id']})")
     console.print()
     console.print(f"  [dim]Type:[/dim] {result['node_type']}")
     console.print()
@@ -173,10 +177,10 @@ def impact(
                 console.print(f"  [cyan]{proj}:[/cyan]")
                 for nid in sorted(by_project[proj]):
                     name = graph.nodes.get(f"{proj}/{nid}", {}).get("name", nid)
-                    console.print(f"    - {name} ({nid})")
+                    console.print(f"    - {name} ({nid})", markup=False)
 
             console.print()
-            console.print(f"  [yellow]Projects affected:[/yellow] {len(by_project)}")
+            console.print(f"  [yellow]Projects affected:[/yellow] {result['projects_affected']}")
         else:
             console.print("[dim]Affected nodes (first 20):[/dim]")
             for n in result["affected_nodes"][:20]:
@@ -218,13 +222,13 @@ def spof(
             proj, nid = unqualify_node_id(s.node_id)
             table.add_row(
                 proj,
-                f"{s.node_name}\n[dim]{nid}[/dim]",
+                f"{escape(s.node_name)}\n[dim]{nid}[/dim]",
                 s.node_type,
                 str(s.affected_count),
             )
         else:
             table.add_row(
-                f"{s.node_name}\n[dim]{s.node_id}[/dim]",
+                f"{escape(s.node_name)}\n[dim]{s.node_id}[/dim]",
                 s.node_type,
                 str(s.affected_count),
             )
@@ -238,7 +242,7 @@ def cycles(
         bool, typer.Option("--all-projects", "-A", help="Analyze across all projects")
     ] = False,
 ) -> None:
-    """Detect circular dependencies."""
+    """Detect circular dependencies and show up to 10 examples."""
     graph = _load_graph(all_projects)
 
     if all_projects:
@@ -248,18 +252,21 @@ def cycles(
         console.print(f"[bold]Circular Dependencies in {project}[/bold]")
     console.print()
 
-    found_cycles = find_cycles(graph)
+    found_cycles = find_cycles(graph, max_cycles=_PREVIEW_LIMIT + 1)
 
     if not found_cycles:
         console.print("[green]No circular dependencies detected.[/green]")
         return
 
-    console.print(f"[red]Found {len(found_cycles)} circular dependencies:[/red]")
+    if len(found_cycles) > _PREVIEW_LIMIT:
+        console.print(f"[red]Showing first {_PREVIEW_LIMIT} circular dependencies:[/red]")
+    else:
+        console.print(f"[red]Found {len(found_cycles)} circular dependencies:[/red]")
     console.print()
 
-    for i, c in enumerate(found_cycles[:10], 1):
+    for i, c in enumerate(found_cycles[:_PREVIEW_LIMIT], 1):
         cycle_str = " -> ".join(c.node_names) + f" -> {c.node_names[0]}"
-        console.print(f"  {i}. {cycle_str}")
+        console.print(f"  {i}. {cycle_str}", markup=False)
 
 
 @app.command("orphans")
@@ -295,12 +302,12 @@ def orphans(
             proj, nid = unqualify_node_id(o.node_id)
             table.add_row(
                 proj,
-                f"{o.node_name}\n[dim]{nid}[/dim]",
+                f"{escape(o.node_name)}\n[dim]{nid}[/dim]",
                 o.node_type,
             )
         else:
             table.add_row(
-                f"{o.node_name}\n[dim]{o.node_id}[/dim]",
+                f"{escape(o.node_name)}\n[dim]{o.node_id}[/dim]",
                 o.node_type,
             )
 
@@ -407,17 +414,15 @@ def render(
             render_mermaid(graph, out_path)
         else:
             render_graphml(graph, out_path)
-    except (ImportError, ValueError) as e:
-        # ImportError: missing viz extra. ValueError: SVG node-limit guard
-        # or an unsafe vendored bundle. All carry actionable messages;
-        # surface them without a traceback.
-        console.print(f"[red]{e}[/red]")
+    except (ImportError, ValueError, OSError) as e:
+        # Preserve bracketed paths and installation hints such as [viz].
+        err_console.print(f"Could not render graph: {e}", style="red", markup=False)
         raise typer.Exit(1) from None
 
     verb = "Overwrote" if overwriting else "Rendered"
     console.print(
         f"[green]{verb}[/green] {graph.number_of_nodes()} nodes, "
-        f"{graph.number_of_edges()} edges → [cyan]{out_path}[/cyan]"
+        f"{graph.number_of_edges()} edges → [cyan]{escape(str(out_path))}[/cyan]"
     )
 
     if open_after:

@@ -80,7 +80,7 @@ from urllib.parse import urlencode, urlparse
 from infracontext.models.node import Node, NodeType, slugify
 from infracontext.models.relationship import Relationship, RelationshipFile, RelationshipType
 from infracontext.paths import EnvironmentPaths, ProjectPaths
-from infracontext.query.base import describe_http_error, resolve_verify_ssl
+from infracontext.query.base import resolve_verify_ssl
 from infracontext.sources.base import (
     NodeChange,
     PlannedNodeWrite,
@@ -94,6 +94,7 @@ from infracontext.sources.base import (
     rewrite_reference_ids,
 )
 from infracontext.sources.dedup import find_duplicate_candidates, load_existing_nodes, overlap_warning
+from infracontext.sources.http import get_source_json, source_url
 from infracontext.sources.registry import register_plugin
 from infracontext.storage import read_model, read_yaml, write_model, write_yaml
 
@@ -159,14 +160,6 @@ class NetBoxClient:
             self._session = requests.Session()
         return self._session
 
-    def _url(self, path: str) -> str:
-        """Resolve a NetBox path (or absolute ``next`` link) against the base."""
-        if path.startswith(("http://", "https://")):
-            return path
-        if not path.startswith("/"):
-            path = "/" + path
-        return f"{self.base_url}{path}"
-
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         if self.token:
@@ -174,33 +167,15 @@ class NetBoxClient:
         return headers
 
     def get(self, path: str) -> dict:
-        """GET a NetBox resource and return the parsed JSON object.
-
-        Raises :class:`NetBoxError` on any transport error, a ``>= 400`` status
-        (shaped via :func:`describe_http_error`), or a body that is not a JSON
-        object.
-        """
-        import requests
-
-        url = self._url(path)
-        try:
-            response = self.session.get(
-                url,
-                headers=self._headers(),
-                verify=self.verify,
-                timeout=self.timeout,
-            )
-        except requests.RequestException as e:
-            raise NetBoxError(f"Request to {url} failed: {e}") from e
-        if response.status_code >= 400:
-            raise NetBoxError(describe_http_error(url, response))
-        try:
-            data = response.json()
-        except ValueError as e:
-            raise NetBoxError(f"Invalid JSON from {url}") from e
-        if not isinstance(data, dict):
-            raise NetBoxError(f"Unexpected JSON shape from {url} (expected object)")
-        return data
+        """Fetch a NetBox resource on the configured origin."""
+        return get_source_json(
+            self.session,
+            source_url(self.base_url, path, NetBoxError),
+            NetBoxError,
+            headers=self._headers(),
+            verify=self.verify,
+            timeout=self.timeout,
+        )
 
     def get_all(self, path: str, *, max_items: int | None = None) -> tuple[list[dict], int | None]:
         """Collect every ``results`` item across a paginated list endpoint.
@@ -213,8 +188,12 @@ class NetBoxClient:
         """
         results: list[dict] = []
         total: int | None = None
-        url = self._url(path)
-        while url:
+        seen: set[str] = set()
+        url = source_url(self.base_url, path, NetBoxError)
+        while True:
+            if url in seen:
+                raise NetBoxError(f"NetBox pagination loop at {url}")
+            seen.add(url)
             page = self.get(url)
             if total is None and isinstance(page.get("count"), int):
                 total = page["count"]
@@ -225,7 +204,9 @@ class NetBoxClient:
             if max_items is not None and len(results) >= max_items:
                 return results[:max_items], total
             next_link = page.get("next")
-            url = next_link if isinstance(next_link, str) and next_link else None
+            if not isinstance(next_link, str) or not next_link:
+                break
+            url = source_url(self.base_url, next_link, NetBoxError)
         return results, total
 
 

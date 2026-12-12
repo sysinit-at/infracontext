@@ -1,0 +1,9 @@
+{
+  "name": "server-triage",
+  "version": "1.0.0",
+  "description": "First responder plugin for Linux server issues. Executes diagnostic checks via SSH using Brendan Gregg's USE method.",
+  "author": {
+    "name": "sysinit"
+  },
+  "keywords": ["linux", "server", "triage", "diagnostics", "USE-method", "ssh", "sre"]
+}

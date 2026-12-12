@@ -144,6 +144,72 @@ class TestPower:
 
 
 class TestErrors:
+    @pytest.mark.parametrize(
+        "selector",
+        [
+            "https://other.example.com",
+            "http://bmc-01.example.com",
+            f"{BASE}:8443",
+            "https://user@bmc-01.example.com",
+            "/relative",
+        ],
+    )
+    def test_unlisted_origin_rejected_before_keychain_or_request(self, selector, monkeypatch):
+        plugin = _plugin({})
+        monkeypatch.setattr("infracontext.query.redfish.resolve_basic_auth", lambda _: pytest.fail("credential lookup"))
+
+        result = plugin.query({"credential": "bmc", "endpoints": [{"url": BASE}]}, selector)
+
+        assert not result.success
+        assert "configured endpoint" in result.error
+        assert plugin._session.calls == []
+
+    @pytest.mark.parametrize("endpoints", [[], None, "invalid", [{"url": 5}]])
+    def test_invalid_endpoint_list_never_permits_an_arbitrary_node(self, endpoints):
+        plugin = _plugin({})
+        result = plugin.query({**CONFIG, "endpoints": endpoints}, BASE)
+        assert not result.success
+        assert plugin._session.calls == []
+
+    def test_url_matches_second_endpoint_by_origin(self):
+        config = {**CONFIG, "endpoints": [{"url": "https://other.example.com"}, {"url": BASE}]}
+        plugin = _plugin(endpoint_routes(f"{BASE}/bmc", system=SYSTEM_A))
+
+        result = plugin.query(config, f"{BASE.upper()}:443/bmc/")
+
+        assert result.success, result.error
+        assert plugin._session.calls[0] == f"{BASE}/bmc/redfish/v1/"
+
+    def test_external_system_link_rejected_before_credentials_are_sent(self):
+        root = f"{BASE}/redfish/v1/"
+        plugin = _plugin({root: {"Systems": {"@odata.id": "https://other.example.com/Systems"}}})
+
+        result = plugin.query(CONFIG, BASE, "status")
+
+        assert not result.success
+        assert "source URL" in result.error
+        assert plugin._session.calls == [root]
+
+    def test_redirects_checked_at_every_hop(self):
+        root = f"{BASE}/redfish/v1/"
+        local = _FakeResp(301)
+        local.headers = {"Location": "index"}
+        external = _FakeResp(302)
+        external.headers = {"Location": "https://other.example.com/"}
+        plugin = _plugin({root: local, root + "index": external})
+        get = plugin._session.get
+
+        def guarded_get(url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            return get(url, **kwargs)
+
+        plugin._session.get = guarded_get
+        result = plugin.query(CONFIG, BASE, "power")
+
+        assert not result.success
+        assert "source URL" in result.error
+        assert plugin._session.calls == [root, root + "index"]
+
     def test_auth_failure_is_shaped(self):
         routes = {f"{BASE}/redfish/v1/": _FakeResp(401, text="Unauthorized")}
         result = _plugin(routes).query(CONFIG, BASE, "status")

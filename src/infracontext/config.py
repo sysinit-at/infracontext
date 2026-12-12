@@ -17,9 +17,11 @@ from infracontext.paths import (
     ProjectPaths,
     validate_project_slug,
 )
-from infracontext.storage import read_model, read_yaml, write_yaml
+from infracontext.storage import read_model, read_yaml, update_yaml, write_yaml
 
 if TYPE_CHECKING:
+    from ruamel.yaml.comments import CommentedMap
+
     from infracontext.models.project import ProjectConfig
 
 log = logging.getLogger(__name__)
@@ -189,12 +191,14 @@ def load_config(environment: EnvironmentPaths | None = None) -> AppConfig:
         except EnvironmentNotFoundError:
             return AppConfig()
 
-    data = read_yaml(environment.config_yaml)
-    if not data:
-        return AppConfig()
-    data = _migrate_config_keys(data)
+    return _validate_config(read_yaml(environment.config_yaml), environment)
+
+
+def _validate_config(data: object, environment: EnvironmentPaths) -> AppConfig:
+    if not isinstance(data, dict):
+        raise ConfigError(f"invalid {environment.config_yaml}: expected a mapping")
     try:
-        return AppConfig.model_validate(data)
+        return AppConfig.model_validate(_migrate_config_keys(data))
     except ValidationError as exc:
         raise _config_error(environment, exc) from exc
 
@@ -224,12 +228,22 @@ def get_active_project(environment: EnvironmentPaths | None = None) -> str | Non
 
 
 def set_active_project(project_slug: str | None, environment: EnvironmentPaths | None = None) -> None:
-    """Set the active project in config.yaml."""
+    """Update only the active project, retaining comments and unknown settings."""
     if project_slug is not None:
         project_slug = validate_project_slug(project_slug)
-    config = load_config(environment)
-    config.active_project = project_slug
-    save_config(config, environment)
+    env = environment or EnvironmentPaths.current()
+    env.ensure_dirs()
+
+    def switch(data: CommentedMap) -> None:
+        _validate_config(data, env)
+        # A legacy value must not reactivate the project when clearing it.
+        data.pop("active_tenant", None)
+        if project_slug is None:
+            data.pop("active_project", None)
+        else:
+            data["active_project"] = project_slug
+
+    update_yaml(env.config_yaml, switch, create_if_missing=True)
 
 
 def load_project_config(project_slug: str, environment: EnvironmentPaths | None = None) -> ProjectConfig | None:

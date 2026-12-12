@@ -83,6 +83,24 @@ class TestDoctorNonMappingYaml:
         assert any("mapping" in i.message.lower() for i in report.issues)
 
 
+def test_nodes_file_reported_without_breaking_project_loads(env_at):
+    from infracontext.graph.loader import load_graph, load_merged_graph
+
+    project = ProjectPaths.for_project("prod", env_at)
+    project.root.mkdir()
+    project.relationships_yaml.write_text("version: '2.0'\nrelationships: []\n")
+    project.nodes_dir.write_text("expected a directory\n")
+
+    report = run_doctor(env_at)
+    assert any(
+        issue.file == project.nodes_dir and issue.severity == Severity.ERROR and "directory" in issue.message
+        for issue in report.issues
+    )
+    assert report.files_checked == 1
+    assert len(load_graph("prod")) == 0
+    assert len(load_merged_graph()) == 0
+
+
 class TestDoctorIdPathMismatch:
     def test_id_not_matching_path_reported(self, env_at):
         proj = ProjectPaths.for_project("prod", env_at)

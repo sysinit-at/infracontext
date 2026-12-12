@@ -1,6 +1,6 @@
 """Tests for the infracontext MCP server (``ic mcp serve``).
 
-No real stdio client is needed: the FastMCP server object is introspected for
+No real stdio client is needed: the MCP server object is introspected for
 its registered tools, and each tool function is called directly against the
 ``hotpath_env`` fixture (a tmp ``.infracontext`` environment with an active
 ``prod`` project). The ``serve`` command's ``--help`` and the missing-extra
@@ -42,6 +42,14 @@ def _read(env, node_id: str) -> Node:
 
 
 class TestToolRegistration:
+    async def test_sdk_dispatches_tools(self, hotpath_env):
+        server = build_server()
+        result = await server.call_tool("get_context", {"node_id": "web"})
+        assert not result.is_error
+        assert result.structured_content["id"] == "vm:web-01"
+        with pytest.raises(ToolError, match="phantom"):
+            await server.call_tool("get_context", {"node_id": "phantom"})
+
     def test_registers_all_named_tools(self):
         server = build_server()
         tools = {t.name: t for t in server._tool_manager.list_tools()}
@@ -276,6 +284,40 @@ class TestServeCommand:
         assert result.exit_code == 0
         assert "--project" in result.output
 
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "infra-mcp"])
+    def test_remote_http_requires_auth_or_explicit_opt_in(self, monkeypatch, host):
+        from infracontext.cli.main import app
+
+        monkeypatch.delenv("IC_MCP_AUTH_TOKEN", raising=False)
+        monkeypatch.setattr("infracontext.mcp_server.run_streamable_http", lambda **kw: pytest.fail("unexpected bind"))
+        result = CliRunner().invoke(app, ["mcp", "serve", "--http", "--host", host])
+        assert result.exit_code == 1
+        assert "IC_MCP_AUTH_TOKEN" in result.stderr
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
+    def test_local_http_remains_available(self, monkeypatch, host):
+        from infracontext.cli.main import app
+
+        monkeypatch.delenv("IC_MCP_AUTH_TOKEN", raising=False)
+        seen = {}
+        monkeypatch.setattr("infracontext.mcp_server.run_streamable_http", lambda **kw: seen.update(kw))
+        result = CliRunner().invoke(app, ["mcp", "serve", "--http", "--host", host])
+        assert result.exit_code == 0
+        assert seen["host"] == host
+
+    def test_trusted_network_opt_in_cannot_override_require_auth(self, monkeypatch):
+        from infracontext.cli.main import app
+
+        monkeypatch.delenv("IC_MCP_AUTH_TOKEN", raising=False)
+        seen = {}
+        monkeypatch.setattr("infracontext.mcp_server.run_streamable_http", lambda **kw: seen.update(kw))
+        args = ["mcp", "serve", "--http", "--host", "0.0.0.0", "--allow-unauthenticated"]
+        assert CliRunner().invoke(app, args).exit_code == 0
+        assert seen["auth_token"] is None
+        seen.clear()
+        assert CliRunner().invoke(app, [*args, "--require-auth"]).exit_code != 0
+        assert not seen
+
     def test_missing_mcp_extra_message(self, monkeypatch):
         from infracontext.cli.main import app
 
@@ -298,14 +340,13 @@ class TestStreamableHttp:
     @staticmethod
     def _fake_server(recorder):
         class _Settings:
-            host = port = stateless_http = None
-            transport_security = "UNTOUCHED"
             log_level = "INFO"
 
         class _FakeServer:
             settings = _Settings()
 
-            def streamable_http_app(self):
+            def streamable_http_app(self, **kwargs):
+                recorder["http"] = kwargs
                 return "INNER_APP"
 
         return _FakeServer()
@@ -324,7 +365,6 @@ class TestStreamableHttp:
 
         monkeypatch.setitem(sys.modules, "uvicorn", _FakeUvicorn)
         mod.run_streamable_http(**kwargs)
-        seen["settings"] = server.settings
         return seen
 
     def test_help_shows_http_options(self):
@@ -338,7 +378,7 @@ class TestStreamableHttp:
     def test_configures_host_port_and_stateless(self, monkeypatch):
         seen = self._run(monkeypatch, host="127.0.0.1", port=9001)
         assert (seen["host"], seen["port"]) == ("127.0.0.1", 9001)
-        assert seen["settings"].stateless_http is True
+        assert seen["http"]["stateless_http"] is True
         assert seen["app"] == "INNER_APP"  # unwrapped when no token
 
     def test_auth_token_wraps_the_app(self, monkeypatch):
@@ -349,7 +389,7 @@ class TestStreamableHttp:
 
     def test_allow_host_extends_allowlist_keeping_loopback(self, monkeypatch):
         seen = self._run(monkeypatch, host="0.0.0.0", port=8722, allowed_hosts=["infra-mcp:*"])
-        ts = seen["settings"].transport_security
+        ts = seen["http"]["transport_security"]
         assert ts.enable_dns_rebinding_protection is True
         assert "infra-mcp:*" in ts.allowed_hosts
         assert "localhost:*" in ts.allowed_hosts  # loopback preserved
@@ -357,12 +397,14 @@ class TestStreamableHttp:
 
     def test_no_allow_host_leaves_secure_default(self, monkeypatch):
         seen = self._run(monkeypatch, host="127.0.0.1", port=8722)
-        assert seen["settings"].transport_security == "UNTOUCHED"
+        ts = seen["http"]["transport_security"]
+        assert ts.enable_dns_rebinding_protection
+        assert set(ts.allowed_hosts) == {"127.0.0.1:*", "localhost:*", "[::1]:*"}
 
     def test_allow_host_covers_both_schemes(self, monkeypatch):
         """Once TLS is on, the same name arrives as an https Origin."""
         seen = self._run(monkeypatch, host="0.0.0.0", port=8722, allowed_hosts=["infra-mcp:*"])
-        origins = seen["settings"].transport_security.allowed_origins
+        origins = seen["http"]["transport_security"].allowed_origins
         assert "http://infra-mcp:*" in origins
         assert "https://infra-mcp:*" in origins
         assert "https://localhost:*" in origins
@@ -375,13 +417,12 @@ class TestTls:
         seen = {}
 
         class _Settings:
-            host = port = stateless_http = transport_security = None
             log_level = "INFO"
 
         class _FakeServer:
             settings = _Settings()
 
-            def streamable_http_app(self):
+            def streamable_http_app(self, **kwargs):
                 return "INNER"
 
         monkeypatch.setattr(mod, "build_server", lambda: _FakeServer())
@@ -461,6 +502,18 @@ class TestBearerAuth:
         assert sent[0]["status"] == 401
         assert (b"www-authenticate", b'Bearer realm="infracontext"') in sent[0]["headers"]
 
+    def test_malformed_header_is_401(self):
+        mw, calls = self._mw()
+        assert self._run(mw, self._scope(b"Bearer \xff"))[0]["status"] == 401
+        assert calls == []
+
+    def test_duplicate_authorization_is_401(self):
+        mw, calls = self._mw()
+        scope = self._scope(b"Bearer s3cret")
+        scope["headers"].append((b"Authorization", b"Bearer wrong"))
+        assert self._run(mw, scope)[0]["status"] == 401
+        assert calls == []
+
     def test_wrong_token_is_401(self):
         mw, calls = self._mw()
         assert self._run(mw, self._scope(b"Bearer wrong"))[0]["status"] == 401
@@ -505,6 +558,15 @@ class TestResolveAuthToken:
 
         monkeypatch.setenv("IC_MCP_AUTH_TOKEN", "   ")
         assert resolve_auth_token() is None
+
+    @pytest.mark.parametrize("invalid", ["first\nsecond", "two words", "café"])
+    def test_invalid_token_fails_without_exposing_value(self, invalid, monkeypatch):
+        from infracontext.mcp_server import resolve_auth_token
+
+        monkeypatch.setenv("IC_MCP_AUTH_TOKEN", invalid)
+        with pytest.raises(ValueError, match="ASCII") as error:
+            resolve_auth_token()
+        assert invalid not in str(error.value)
 
     def test_file_wins_over_env(self, tmp_path, monkeypatch):
         from infracontext.mcp_server import resolve_auth_token

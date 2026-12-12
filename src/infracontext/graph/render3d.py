@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Any
 
 from infracontext.graph.render import (
     _FALLBACK_EDGE_STYLE,
+    _GRAPH_CONTROLS_CSS,
+    _GRAPH_CONTROLS_JS,
     EDGE_TYPE_STYLES,
     _display_label,
     _js_safe,
@@ -38,7 +40,7 @@ from infracontext.graph.render import (
 if TYPE_CHECKING:
     import networkx as nx
 
-_FG3D_VERSION = "1.80.0"
+_FG3D_VERSION = "1.80.3"
 
 
 def _fg3d_bundle_js() -> str:
@@ -292,7 +294,7 @@ def render_html_3d(graph: nx.DiGraph, output_path: Path, title: str = "Infrastru
     # non-interpreting replacement callable.
     script = re.sub(r"__DATA__", lambda _m: _js_safe(payload), _SCRIPT, count=1)
     page = _TEMPLATE.format(
-        title=html.escape(title), stats=stats, styles=_STYLES,
+        title=html.escape(title), stats=stats, styles=_STYLES + _GRAPH_CONTROLS_CSS,
         version=html.escape(_renderer_version()),
     )
     page = re.sub(r"__FG3D_BUNDLE__", lambda _m: _fg3d_bundle_js(), page, count=1)
@@ -345,7 +347,7 @@ _STYLES = """<style>
   #search { width: 100%; background: transparent; border: none; outline: none;
             color: #dfe3ee; font-size: 13px; }
   #search::placeholder { color: #5a648066; color: #5a6480; }
-  #search-results { max-height: 220px; overflow-y: auto; margin-top: 4px; display: none; }
+  #search-results { max-height: 220px; overflow-y: auto; margin-top: 4px; }
   .search-item { padding: 5px 8px; border-radius: 6px; font-size: 12px; cursor: pointer;
                  display: flex; gap: 8px; align-items: center; }
   .search-item:hover { background: #1b2340; }
@@ -423,7 +425,6 @@ _STYLES = """<style>
   .lrow { display: flex; align-items: center; gap: 7px; padding: 2px 4px; font-size: 12px;
           cursor: pointer; border-radius: 4px; user-select: none; }
   .lrow:hover { background: #1b2340; }
-  .lrow.off { opacity: 0.32; }
   .ldot { width: 10px; height: 10px; border-radius: 50%; }
   .ldash { width: 14px; height: 3px; border-radius: 2px; }
   .lcount { margin-left: auto; color: #566080; font-size: 10px; }
@@ -964,43 +965,29 @@ function tickCaptions() {
 })();
 
 // ── search ────────────────────────────────────────────────────────
-const searchInput = document.getElementById('search');
-const searchResults = document.getElementById('search-results');
-searchInput.addEventListener('input', () => {
-  const q = searchInput.value.toLowerCase().trim();
-  searchResults.replaceChildren();
-  if (!q) { searchResults.style.display = 'none'; return; }
-  const hits = DATA.nodes.filter(n =>
-    n.label.toLowerCase().includes(q) || n.id.toLowerCase().includes(q) ||
-    n.ips.some(ip => ip.includes(q)) || n.domains.some(d => d.toLowerCase().includes(q))
-  ).slice(0, 20);
-  if (!hits.length) { searchResults.style.display = 'none'; return; }
-  searchResults.style.display = 'block';
-  hits.forEach(n => {
-    const row = document.createElement('div');
-    row.className = 'search-item';
-    const dot = document.createElement('span');
-    dot.className = 'sdot';
-    dot.style.background = n.color;
-    row.appendChild(dot);
-    row.appendChild(document.createTextNode(n.label));
-    const meta = document.createElement('span');
-    meta.className = 'smeta';
-    meta.textContent = n.ips[0] || n.type;
-    row.appendChild(meta);
-    row.addEventListener('click', () => {
-      selectOrigin(n.id);
-      searchResults.style.display = 'none';
-      searchInput.value = '';
-    });
-    searchResults.appendChild(row);
-  });
-});
+""" + _GRAPH_CONTROLS_JS + """
+bindSearch(DATA.nodes, 20, (n, q) =>
+  n.name.toLowerCase().includes(q) || n.ips.some(ip => ip.includes(q)) ||
+  n.domains.some(d => d.toLowerCase().includes(q)), (row, n) => {
+  const dot = document.createElement('span');
+  dot.className = 'sdot';
+  dot.style.background = n.color;
+  row.appendChild(dot);
+  row.appendChild(document.createTextNode(n.label));
+  const meta = document.createElement('span');
+  meta.className = 'smeta';
+  meta.textContent = n.ips[0] || n.type;
+  row.appendChild(meta);
+}, selectOrigin);
 
 // ── legends ───────────────────────────────────────────────────────
 const catBox = document.getElementById('cat-legend');
 DATA.legend.forEach(c => {
-  const row = document.createElement('div');
+  const row = filterButton(hide => {
+    if (hide) state.hidden.add(c.category);
+    else state.hidden.delete(c.category);
+    Graph.nodeVisibility(Graph.nodeVisibility()).linkVisibility(Graph.linkVisibility());
+  });
   row.className = 'lrow';
   const dot = document.createElement('span');
   dot.className = 'ldot';
@@ -1011,17 +998,15 @@ DATA.legend.forEach(c => {
   cnt.className = 'lcount';
   cnt.textContent = c.count;
   row.appendChild(cnt);
-  row.addEventListener('click', () => {
-    if (state.hidden.has(c.category)) state.hidden.delete(c.category);
-    else state.hidden.add(c.category);
-    row.classList.toggle('off');
-    Graph.nodeVisibility(Graph.nodeVisibility()).linkVisibility(Graph.linkVisibility());
-  });
   catBox.appendChild(row);
 });
 const relBox = document.getElementById('rel-legend');
 DATA.linkLegend.forEach(c => {
-  const row = document.createElement('div');
+  const row = filterButton(hide => {
+    if (hide) state.hiddenRels.add(c.rel);
+    else state.hiddenRels.delete(c.rel);
+    Graph.linkVisibility(Graph.linkVisibility());
+  });
   row.className = 'lrow';
   const dash = document.createElement('span');
   dash.className = 'ldash';
@@ -1032,12 +1017,6 @@ DATA.linkLegend.forEach(c => {
   cnt.className = 'lcount';
   cnt.textContent = c.count;
   row.appendChild(cnt);
-  row.addEventListener('click', () => {
-    if (state.hiddenRels.has(c.rel)) state.hiddenRels.delete(c.rel);
-    else state.hiddenRels.add(c.rel);
-    row.classList.toggle('off');
-    Graph.linkVisibility(Graph.linkVisibility());
-  });
   relBox.appendChild(row);
 });
 
@@ -1125,7 +1104,9 @@ _TEMPLATE = """<!DOCTYPE html>
       <div class="stats">{stats} · click a node to simulate its outage</div>
     </div>
     <div id="searchbox" class="panel">
-      <input id="search" type="text" placeholder="Search name, IP, domain…  ( / )" autocomplete="off">
+      <input id="search" type="text" placeholder="Search name, ID, IP, domain…  ( / )" autocomplete="off"
+             aria-label="Search nodes by name, ID, IP or domain" aria-controls="search-results">
+      <div id="search-status" role="status"></div>
       <div id="search-results"></div>
     </div>
     <div id="views" class="panel"></div>

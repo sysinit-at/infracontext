@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -243,6 +244,10 @@ class ProjectPaths(BaseModel):
             root.relative_to(projects_root)
         except ValueError as e:
             raise InvalidProjectSlugError("Project path escapes the projects directory.") from e
+        # A link to a sibling passes containment, but edits and deletions
+        # would silently target a different project.
+        if root != literal:
+            raise InvalidProjectSlugError("Project path must not use a symlink to another project.")
 
         return cls(
             root=root,
@@ -295,6 +300,18 @@ class ProjectPaths(BaseModel):
         self.sources_dir.mkdir(exist_ok=True)
 
 
+def _project_dirs(parent: Path) -> Iterator[Path]:
+    """Yield real directories with names valid as project slug components."""
+    for path in parent.glob("*"):
+        if _PROJECT_SLUG_RE.fullmatch(path.name) and path.is_dir(follow_symlinks=False):
+            yield path
+
+
+def _has_project_data(root: Path) -> bool:
+    # A fresh checkout of an empty project contains only relationships.yaml.
+    return (root / "nodes").is_dir() or (root / "relationships.yaml").is_file()
+
+
 def list_projects(environment: EnvironmentPaths | None = None) -> list[str]:
     """List all project slugs in the environment.
 
@@ -316,17 +333,16 @@ def list_projects(environment: EnvironmentPaths | None = None) -> list[str]:
             legacy_dir,
         )
 
-    if not environment.projects_dir.exists():
-        return []
-
+    # Slugs allow only "project" or "group/project". Never recursively
+    # scan node and attachment trees for directories named "nodes".
     projects = []
-    # Look for directories containing nodes/ or relationships.yaml
-    for item in environment.projects_dir.rglob("nodes"):
-        if item.is_dir():
-            rel_path = item.parent.relative_to(environment.projects_dir)
-            projects.append(str(rel_path))
-
-    return sorted(set(projects))
+    for parent in _project_dirs(environment.projects_dir):
+        if _has_project_data(parent):
+            projects.append(parent.name)
+        for child in _project_dirs(parent):
+            if _has_project_data(child):
+                projects.append(f"{parent.name}/{child.name}")
+    return sorted(projects)
 
 
 def project_exists(slug: str, environment: EnvironmentPaths | None = None) -> bool:
@@ -335,4 +351,4 @@ def project_exists(slug: str, environment: EnvironmentPaths | None = None) -> bo
         paths = ProjectPaths.for_project(slug, environment)
     except InvalidProjectSlugError:
         return False
-    return paths.nodes_dir.exists() or paths.relationships_yaml.exists()
+    return _has_project_data(paths.root)

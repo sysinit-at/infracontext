@@ -95,6 +95,42 @@ def _ensure_gitignored(root: Path, entry: str) -> None:
     gitignore.write_text(f"{text}{separator}{entry}\n", encoding="utf-8")
 
 
+TRIAGE_COMMAND_LINK = Path(".claude") / "commands" / "triage.md"
+
+
+def _link_triage_command(root: Path) -> Path | None:
+    """Link the bundled server-triage ``/triage`` command into ``root``.
+
+    The command is only useful in infracontext environments, so it is linked
+    per repo instead of into ``~/.claude``. The link is machine-local, so it is
+    kept out of git via ``.git/info/exclude`` rather than ``.gitignore``.
+    Returns the link target, or None when the bundled command is unavailable.
+    """
+    from infracontext.skill_data import skill_data_dir
+
+    source_dir = skill_data_dir("server-triage")
+    if source_dir is None:
+        return None
+    source = source_dir / "commands" / "triage.md"
+    if not source.is_file():
+        return None
+
+    link = root / TRIAGE_COMMAND_LINK
+    if not link.exists() and not link.is_symlink():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(source)
+
+    exclude = root / ".git" / "info" / "exclude"
+    if (root / ".git").is_dir():
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        entry = TRIAGE_COMMAND_LINK.as_posix()
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if entry not in (line.strip() for line in text.splitlines()):
+            separator = "" if text == "" or text.endswith("\n") else "\n"
+            exclude.write_text(f"{text}{separator}{entry}\n", encoding="utf-8")
+    return source
+
+
 @app.command()
 def init(
     path: Annotated[
@@ -137,10 +173,13 @@ def init(
     # source_paths) and must never be committed -- do it for the user rather
     # than leaving it as a manual "next step" they can forget.
     _ensure_gitignored(target, LOCAL_OVERRIDES_FILE)
+    triage_source = _link_triage_command(target)
 
     console.print(f"[green]Initialized infracontext in {target}[/green]")
     console.print(f"  Created: {INFRACONTEXT_DIR}/")
     console.print(f"  [green]✓[/green] added '{LOCAL_OVERRIDES_FILE}' to .gitignore")
+    if triage_source is not None:
+        console.print(f"  [green]✓[/green] linked /triage command ({TRIAGE_COMMAND_LINK})")
     console.print()
     console.print("[dim]Next steps:[/dim]")
     console.print("  1. Create a project: ic describe project create <name>")
@@ -156,28 +195,7 @@ def switch(
     ],
 ) -> None:
     """Switch active project (shortcut for 'describe project switch')."""
-    from infracontext.cli import require_environment
-    from infracontext.config import set_active_project
-    from infracontext.paths import InvalidProjectSlugError, project_exists, validate_project_slug
-
-    require_environment()
-
-    try:
-        slug = validate_project_slug(name.lower().replace(" ", "-"))
-    except InvalidProjectSlugError as e:
-        console.print(f"[red]{e}[/red]")
-        raise typer.Exit(1) from None
-
-    if not project_exists(slug):
-        from infracontext.cli import _suggest_projects
-
-        console.print(f"[red]Project '{slug}' not found.[/red]")
-        if suggestions := _suggest_projects(slug):
-            console.print(f"[yellow]Did you mean: {', '.join(suggestions)}?[/yellow]")
-        raise typer.Exit(1)
-
-    set_active_project(slug)
-    console.print(f"[green]Switched to project '{slug}'[/green]")
+    describe.project_switch(name)
 
 
 @app.command(

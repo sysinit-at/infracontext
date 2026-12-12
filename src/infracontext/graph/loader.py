@@ -209,7 +209,7 @@ def load_graph(project_slug: str, root_alias: str = LOCAL_ROOT_ALIAS) -> nx.DiGr
         return graph
 
     # Load all nodes from this project
-    if paths.nodes_dir.exists():
+    if paths.nodes_dir.is_dir():
         for type_dir in paths.nodes_dir.iterdir():
             if not type_dir.is_dir():
                 continue
@@ -409,7 +409,7 @@ def load_all_nodes(project_slug: str, root_alias: str = LOCAL_ROOT_ALIAS) -> lis
     """
     paths = _build_paths(project_slug, root_alias)
     nodes: list[Node] = []
-    if paths is None or not paths.nodes_dir.exists():
+    if paths is None or not paths.nodes_dir.is_dir():
         return nodes
 
     for type_dir in paths.nodes_dir.iterdir():
@@ -477,7 +477,7 @@ def load_merged_graph(include_external_roots: bool = True) -> nx.DiGraph:
         projects = list_projects(env) if env is not None else list_projects()
         for project_slug in projects:
             paths = _build_paths(project_slug, root_alias)
-            if paths is None or not paths.nodes_dir.exists():
+            if paths is None or not paths.nodes_dir.is_dir():
                 continue
             for type_dir in paths.nodes_dir.iterdir():
                 if not type_dir.is_dir():

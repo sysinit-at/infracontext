@@ -272,7 +272,7 @@ def query_prometheus(
     project, node_id, node = _resolve_query_target(node_id)
 
     # Get instance and source name from node's observability config
-    obs = get_node_observability(project, node_id, "prometheus")
+    obs = get_node_observability(project, node_id, "prometheus", node=node)
     source_name = obs.get("source") if obs else None
     source_config = get_source_config(project, "prometheus", source_name)
 
@@ -286,25 +286,31 @@ def query_prometheus(
     else:
         # Fallback: derive from node ID
         node_selector = f"{node.slug}:9100"
-        console.print(f"[dim]No Prometheus config in node, using: {node_selector}[/dim]")
+        if not (raw or output_json):
+            console.print(f"[dim]No Prometheus config in node, using: {node_selector}[/dim]")
 
     plugin = PrometheusPlugin()
     result = plugin.query(source_config, node_selector, query_type, promql=promql)
 
     if not result.success:
-        console.print(f"[red]Query failed: {result.error}[/red]")
+        console.print(f"Query failed: {result.error}", style="red", markup=False)
         raise typer.Exit(1)
 
+    if result.error:
+        typer.echo(f"Partial Prometheus result: {result.error}", err=True)
     if raw or output_json:
         print(json.dumps(result.data, indent=2))
     else:
-        _print_prometheus_result(result.data, query_type)
+        _print_prometheus_result(result.data, "custom" if promql else query_type)
 
 
 def _print_prometheus_result(data: dict, query_type: str) -> None:
     """Pretty print Prometheus results."""
     if query_type == "status":
         console.print("[bold]Node Metrics[/bold]")
+        if not any(value is not None for value in data.values()):
+            console.print("[dim]No readings. Check the Prometheus instance label.[/dim]")
+            return
         for metric, value in data.items():
             if value is not None:
                 if metric == "up":
@@ -316,7 +322,7 @@ def _print_prometheus_result(data: dict, query_type: str) -> None:
                 elif metric == "load":
                     console.print(f"  Load 1m: {value:.2f}")
     else:
-        console.print(json.dumps(data, indent=2))
+        console.print(json.dumps(data, indent=2), markup=False)
 
 
 @app.command("loki")
@@ -345,7 +351,7 @@ def query_loki(
     project, node_id, node = _resolve_query_target(node_id)
 
     # Get selector and source name from node's observability config
-    obs = get_node_observability(project, node_id, "loki")
+    obs = get_node_observability(project, node_id, "loki", node=node)
     source_name = obs.get("source") if obs else None
     source_config = get_source_config(project, "loki", source_name)
 
@@ -357,12 +363,15 @@ def query_loki(
     if labels:
         plugin = LokiPlugin()
         result = plugin.query(source_config, "", query_type="labels")
-        if result.success:
+        if not result.success:
+            console.print(result.error, style="red", markup=False)
+            raise typer.Exit(1)
+        if raw or output_json:
+            print(json.dumps(result.data, indent=2))
+        else:
             console.print("[bold]Available Labels[/bold]")
             for label in result.data.get("labels", []):
-                console.print(f"  {label}")
-        else:
-            console.print(f"[red]{result.error}[/red]")
+                console.print(f"  {label}", markup=False)
         return
 
     if obs and obs.get("selector"):
@@ -371,7 +380,8 @@ def query_loki(
         # Fallback: derive from node ID
         node_name = node.slug
         node_selector = f'{{host="{node_name}"}}'
-        console.print(f"[dim]No Loki config in node, using: {node_selector}[/dim]")
+        if not (raw or output_json):
+            console.print(f"[dim]No Loki config in node, using: {node_selector}[/dim]")
 
     plugin = LokiPlugin()
     result = plugin.query(source_config, node_selector, logql=logql, since=since, limit=limit, grep=grep)
@@ -387,7 +397,7 @@ def query_loki(
         console.print(f"[dim]Found {len(logs)} log entries[/dim]")
         for entry in logs:
             if "line" in entry:
-                console.print(entry["line"])
+                console.print(entry["line"], markup=False)
             elif "timestamp" in entry:
                 console.print(f"{entry.get('timestamp', '')} {entry.get('line', entry)}")
 
@@ -414,7 +424,7 @@ def query_checkmk(
     project, node_id, node = _resolve_query_target(node_id)
 
     # Get host_name and source name from node's observability config
-    obs = get_node_observability(project, node_id, "checkmk")
+    obs = get_node_observability(project, node_id, "checkmk", node=node)
     source_name = obs.get("source") if obs else None
     source_config = get_source_config(project, "checkmk", source_name)
 
@@ -428,7 +438,8 @@ def query_checkmk(
     else:
         # Fallback: derive from node ID
         node_selector = node.slug
-        console.print(f"[dim]No CheckMK config in node, using: {node_selector}[/dim]")
+        if not (raw or output_json):
+            console.print(f"[dim]No CheckMK config in node, using: {node_selector}[/dim]")
 
     plugin = CheckMKPlugin()
     result = plugin.query(source_config, node_selector, query_type)
@@ -511,9 +522,9 @@ def query_redfish(
     """
     from infracontext.query.redfish import RedfishQueryPlugin
 
-    project, node_id, _node = _resolve_query_target(node_id)
+    project, node_id, node = _resolve_query_target(node_id)
 
-    obs = get_node_observability(project, node_id, "redfish")
+    obs = get_node_observability(project, node_id, "redfish", node=node)
     source_name = obs.get("source") if obs else None
     source_config = get_source_config(project, "redfish", source_name)
 
@@ -597,7 +608,7 @@ def query_snmp(
     project, node_id, node = _resolve_query_target(node_id)
 
     # Get host (instance) and source name from the node's observability config
-    obs = get_node_observability(project, node_id, "snmp")
+    obs = get_node_observability(project, node_id, "snmp", node=node)
     source_name = obs.get("source") if obs else None
     source_config = get_source_config(project, "snmp", source_name)
 
@@ -611,7 +622,8 @@ def query_snmp(
     else:
         # Fallback: derive the device host from the node's addresses.
         node_selector = _snmp_fallback_host(node)
-        console.print(f"[dim]No SNMP instance in node, using: {node_selector}[/dim]")
+        if not (raw or output_json):
+            console.print(f"[dim]No SNMP instance in node, using: {node_selector}[/dim]")
 
     plugin = SNMPQueryPlugin()
     result = plugin.query(source_config, node_selector, query_type)
@@ -708,11 +720,13 @@ def query_status(
     def _plugin_printer(print_ok: Callable[[Any], None], error_style: str = "red") -> Callable:
         def _print(result: Any) -> None:
             if isinstance(result, Exception):
-                console.print(f"  [red]Error: {result}[/red]")
+                console.print(f"  Error: {result}", style="red", markup=False)
             elif result.success:
                 print_ok(result.data)
+                if result.error:
+                    console.print(f"  Partial result: {result.error}", style="yellow", markup=False)
             else:
-                console.print(f"  [{error_style}]{result.error}[/{error_style}]")
+                console.print(f"  {result.error}", style=error_style, markup=False)
 
         return _print
 
@@ -724,7 +738,7 @@ def query_status(
     if prom_config:
         from infracontext.query.prometheus import PrometheusPlugin
 
-        prom_selector = prom_obs.get("instance") if prom_obs else f"{node.slug}:9100"
+        prom_selector = (prom_obs or {}).get("instance") or f"{node.slug}:9100"
         sections.append(_StatusSection(
             "Prometheus",
             "prometheus",
@@ -741,7 +755,7 @@ def query_status(
     if cmk_config:
         from infracontext.query.checkmk import CheckMKPlugin
 
-        cmk_selector = cmk_obs.get("host_name") if cmk_obs else node.slug
+        cmk_selector = (cmk_obs or {}).get("host_name") or node.slug
         sections.append(_StatusSection(
             "CheckMK",
             "checkmk",
@@ -758,7 +772,7 @@ def query_status(
     if loki_config:
         from infracontext.query.loki import LokiPlugin
 
-        loki_selector = loki_obs.get("selector") if loki_obs else f'{{host="{node.slug}"}}'
+        loki_selector = (loki_obs or {}).get("selector") or f'{{host="{node.slug}"}}'
 
         def _print_loki_logs(data: Any) -> None:
             logs = data.get("logs", [])
@@ -766,7 +780,7 @@ def query_status(
                 console.print(f"  [yellow]Found {len(logs)} error entries[/yellow]")
                 for entry in logs[:5]:
                     line = entry.get("line", str(entry))[:100]
-                    console.print(f"  [dim]{line}[/dim]")
+                    console.print(f"  {line}", style="dim", markup=False)
             else:
                 console.print("  [green]No errors in last hour[/green]")
 
@@ -828,10 +842,12 @@ def query_status(
             credential = obs.get("credential_hint") if obs else None
             skip_verify = bool(obs.get("tls_skip_verify", False)) if obs else False
             monit_fetch = lambda: MonitPlugin().query(  # noqa: E731
-                url=monit_url, credential=credential, tls_skip_verify=skip_verify
+                url=monit_url,
+                credential=credential,
+                tls_skip_verify=skip_verify,
             )
         else:
-            port = obs.get("monit_port", 2812) if obs else 2812
+            port = (obs or {}).get("monit_port") or 2812
             monit_fetch = lambda: MonitPlugin().query(ssh_target=ssh_target, port=port)  # noqa: E731
         sections.append(_StatusSection(
             "Monit",
@@ -1116,12 +1132,12 @@ def query_monit(
     """
     from infracontext.query.monit import MonitPlugin
 
-    project, node_id, _node = _resolve_query_target(node_id)
+    project, node_id, node = _resolve_query_target(node_id)
 
     # Check node's observability config for monit settings
-    obs = get_node_observability(project, node_id, "monit")
+    obs = get_node_observability(project, node_id, "monit", node=node)
     monit_url = url or (obs.get("monit_url") if obs else None)
-    monit_port = obs.get("monit_port", port) if obs else port
+    monit_port = (obs or {}).get("monit_port") or port
     credential = obs.get("credential_hint") if obs else None
     tls_skip_verify = bool(obs.get("tls_skip_verify", False)) if obs else False
 
@@ -1134,7 +1150,8 @@ def query_monit(
         )
     else:
         # SSH mode
-        ssh_target = get_node_ssh_target(project, node_id)
+        _apply_local_overrides(node, project)
+        ssh_target = get_node_ssh_target(project, node_id, node=node)
         if not ssh_target:
             console.print(f"[red]No SSH target or Monit URL found for node '{node_id}'.[/red]")
             console.print("[dim]Add ssh_alias/domain/IP or set monit_url in observability.[/dim]")

@@ -13,6 +13,7 @@ Query types:
 from __future__ import annotations
 
 from infracontext.query.base import QueryPlugin, QueryResult, resolve_basic_auth, resolve_verify_ssl
+from infracontext.sources.http import source_url
 from infracontext.sources.redfish import (
     RedfishClient,
     RedfishError,
@@ -27,6 +28,19 @@ _QUERY_TIMEOUT: tuple[float, float] = (3.05, 8.0)
 
 # Redfish health severity ordering (worst wins in a rollup).
 _HEALTH_RANK = {"critical": 3, "warning": 2, "ok": 1}
+
+
+def _configured_url(selector: str, endpoints: object) -> str:
+    """Only send source credentials to a BMC declared by that source."""
+    if isinstance(endpoints, list):
+        for endpoint in endpoints:
+            if not isinstance(endpoint, dict) or not isinstance(endpoint.get("url"), str):
+                continue
+            try:
+                return source_url(endpoint["url"], selector, RedfishError, allow_relative=False)
+            except RedfishError:
+                continue
+    raise RedfishError("Redfish URL does not match a configured endpoint. Check the source endpoints and resync.")
 
 
 def _health_rollup(healths: list[str | None]) -> str:
@@ -141,15 +155,16 @@ class RedfishQueryPlugin(QueryPlugin):
                 error="No Redfish URL for this node (set the 'instance' of its redfish observability entry)",
             )
 
-        client = RedfishClient(
-            base_url,
-            auth=resolve_basic_auth(source_config),
-            verify=resolve_verify_ssl(source_config),
-            timeout=_QUERY_TIMEOUT,
-            session=self.session,
-        )
-
         try:
+            if "endpoints" in source_config:
+                base_url = _configured_url(base_url, source_config["endpoints"])
+            client = RedfishClient(
+                base_url,
+                auth=resolve_basic_auth(source_config),
+                verify=resolve_verify_ssl(source_config),
+                timeout=_QUERY_TIMEOUT,
+                session=self.session,
+            )
             if query_type == "status":
                 data = collect_status(client)
             elif query_type == "power":

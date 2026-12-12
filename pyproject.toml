@@ -1,6 +1,6 @@
 [project]
 name = "infracontext"
-version = "0.7.0"
+version = "0.9.0"
 description = "Infrastructure context for humans and agents"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -19,28 +19,28 @@ classifiers = [
 ]
 
 dependencies = [
-    "typer>=0.27.2",
+    "typer>=0.29.3",
     "rich>=15.0.0",
-    "pydantic>=2.13.5",
+    "pydantic>=2.14.4",
     "ruamel.yaml>=0.19.1",
-    "networkx>=3.6.1",
+    "networkx>=3.7",
     "proxmoxer>=2.3.0",
-    "puresnmp>=2.0.1",
+    "puresnmp>=2.0.2",
     "requests>=2.34.2",
-    "asyncssh>=2.24.0",
+    "asyncssh>=2.24.2",
     "prompt-toolkit>=3.0.53",
     "keyring>=25.7.0",
     # Fast C-based safe loader for the read path; ruamel.yaml stays for
     # comment-preserving writes.
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.4",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "ruff>=0.16.8",
-    "mypy>=2.3.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+    "mypy>=2.4.1",
 ]
 viz = [
     # SVG rendering for `ic graph render --format svg`. HTML rendering uses
@@ -51,24 +51,32 @@ viz = [
 ]
 mcp = [
     # `ic mcp serve` — MCP server exposing node context/query/learning tools.
-    # Capped below 2.0: mcp 2.0.0 removed the mcp.server.fastmcp module the
-    # server builds on. Revisit as a deliberate migration, not a float.
-    "mcp>=1.30.0,<2",
+    "mcp>=2.3.0,<3",
+    "uvicorn>=0.56.0",
+    "pyjwt>=2.15.1",  # Upgrade older transitive installs when adding the MCP extra.
     # parked_grep needs an interruptible regex engine: stdlib `re` holds the
     # GIL for the whole match with no timeout, so catastrophic backtracking
     # would hang the server. mrab-regex checks a deadline inside the engine.
-    "regex>=2026.9.10",
+    "regex>=2026.12.10",
 ]
 
 [project.scripts]
 ic = "infracontext.cli.main:app"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/infracontext"]
+
+# Only package release inputs. The checkout also contains machine-specific
+# links, local inventory, and deployment metadata.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src", "/tests", "/agents", "/commands", "/server-triage", "/docs", "/examples",
+    "/README.md", "/LICENSE", "/uv.lock", "/.python-version",
+]
 
 # Ship the agent skill/checker markdown inside the wheel so `ic triage
 # checklist` is self-contained in every install -- the repo-root dirs stay
@@ -76,6 +84,7 @@ packages = ["src/infracontext"]
 [tool.hatch.build.targets.wheel.force-include]
 "agents" = "infracontext/data/agents"
 "commands" = "infracontext/data/commands"
+"server-triage" = "infracontext/data/server-triage"
 
 [tool.ruff]
 target-version = "py314"

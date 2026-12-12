@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from infracontext.cli.describe import app as describe_app
@@ -18,6 +19,18 @@ from infracontext.models.node import Node, NodeType
 from infracontext.query.base import QueryResult
 
 runner = CliRunner()
+
+
+def test_doctor_json_preserves_long_paths_and_markup(hotpath_env, monkeypatch):
+    from infracontext.cli.doctor import console
+
+    monkeypatch.setattr(console, "width", 32)
+    bad_file = hotpath_env.config_yaml.parent / "projects/prod/nodes/vm/[bold]invalid.yaml"
+    bad_file.write_text("invalid: [", encoding="utf-8")
+    result = runner.invoke(main_app, ["doctor", "--json"])
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert str(bad_file) in {issue["file"] for issue in data["issues"]}
 
 
 # ── node list / find / show ────────────────────────────────────────
@@ -191,6 +204,31 @@ class TestQueryStatusJson:
 
 
 class TestIndividualQueryJson:
+    @pytest.mark.parametrize(
+        "command,plugin",
+        [
+            (["prometheus", "vm:web"], "prometheus.PrometheusPlugin"),
+            (["loki", "vm:web"], "loki.LokiPlugin"),
+            (["loki", "vm:web", "--labels"], "loki.LokiPlugin"),
+            (["checkmk", "vm:web"], "checkmk.CheckMKPlugin"),
+            (["snmp", "vm:web"], "snmp.SNMPQueryPlugin"),
+        ],
+    )
+    def test_json_is_parseable_with_no_observability_entry(self, monkeypatch, command, plugin):
+        _patch_query_env(monkeypatch, {command[0]: {"name": "example"}})
+        data = {"labels": ["app"]}
+
+        class _Plugin:
+            def query(self, *_a, **_k):
+                return QueryResult(True, command[0], "example", data=data)
+
+        monkeypatch.setattr(f"infracontext.query.{plugin}", _Plugin)
+
+        result = runner.invoke(query_app, [*command, "--json"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == data
+
     def _patch(self, monkeypatch, data: dict) -> None:
         monkeypatch.setattr("infracontext.cli.query.require_project", lambda: "demo")
         monkeypatch.setattr(
@@ -199,7 +237,7 @@ class TestIndividualQueryJson:
         )
         monkeypatch.setattr(
             "infracontext.cli.query.get_node_observability",
-            lambda _p, _n, _t: {"instance": "web:9100"},
+            lambda _p, _n, _t, node=None: {"instance": "web:9100"},
         )
         monkeypatch.setattr(
             "infracontext.cli.query.get_source_config",

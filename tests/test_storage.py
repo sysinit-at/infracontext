@@ -134,6 +134,13 @@ class TestModelRoundTrip:
 
 
 class TestUpdateYaml:
+    def test_invalid_yaml_not_overwritten(self, tmp_path):
+        f = tmp_path / "bad.yaml"
+        f.write_text("invalid: [unterminated\n")
+        with pytest.raises(StorageError, match="bad.yaml"):
+            update_yaml(f, lambda cm: cm.update({"new": 1}))
+        assert f.read_text() == "invalid: [unterminated\n"
+
     def test_updates_existing(self, tmp_path):
         f = tmp_path / "upd.yaml"
         write_yaml(f, {"count": 1})
@@ -230,6 +237,22 @@ class TestResilientReadYaml:
         f.write_text("foo: [unclosed\n")
 
         with pytest.raises(StorageError, match="Failed to parse YAML"):
+            read_yaml(f)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [b"name: \xff", b"date: 2026-02-31", b"value: !!timestamp invalid", b"value: !!bool invalid"],
+    )
+    def test_invalid_scalar_raises_storage_error(self, tmp_path, payload):
+        f = tmp_path / "bad.yaml"
+        f.write_bytes(payload)
+        with pytest.raises(StorageError, match="bad.yaml"):
+            read_yaml(f)
+
+    def test_unreadable_file_raises_storage_error(self, tmp_path):
+        f = tmp_path / "directory.yaml"
+        f.mkdir()
+        with pytest.raises(StorageError, match="directory.yaml"):
             read_yaml(f)
 
     def test_storage_error_is_subclass_of_exception(self):

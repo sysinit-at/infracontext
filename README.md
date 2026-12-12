@@ -155,6 +155,15 @@ ln -s /path/to/infracontext/commands/ic-collect.md ~/.claude/commands/ic-collect
 ln -s /path/to/infracontext/agents ~/.claude/agents/infracontext
 ```
 
+The generic server-triage command (`/triage`, in `server-triage/`) is linked per environment
+instead: `ic init` creates `.claude/commands/triage.md` pointing at the bundled copy and adds it
+to `.git/info/exclude`. For an environment initialized before that, link it by hand:
+
+```bash
+ln -s /path/to/infracontext/server-triage/commands/triage.md .claude/commands/triage.md
+echo .claude/commands/triage.md >> .git/info/exclude
+```
+
 Then:
 
 ```
@@ -217,6 +226,18 @@ See [docs/USAGE.md](docs/USAGE.md#federating-multiple-repositories-external-root
 
 - [docs/USAGE.md](docs/USAGE.md) - User guide
 - [docs/SCHEMA.md](docs/SCHEMA.md) - Node YAML schema reference
+
+## Releases
+
+Download the wheel or source archive from [GitHub Releases](https://github.com/sysinit-at/infracontext/releases).
+To install the wheel with the optional MCP server, run this from the download directory.
+
+```bash
+uv tool install 'infracontext[mcp] @ ./infracontext-0.9.0-py3-none-any.whl'
+```
+
+See the [version log](docs/VERSION_LOG.md) for upgrade notes. As of 0.9.0, MCP over HTTP requires a
+token outside loopback by default. See [HTTP setup](docs/USAGE.md#streamable-http-web-clients-added-in-ic-070).
 
 ## License
 

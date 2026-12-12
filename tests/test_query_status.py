@@ -47,6 +47,25 @@ def _patch_env(monkeypatch, *, prom=False, cmk=False):
 
 
 class TestQueryStatus:
+    def test_source_only_selector_falls_back_to_slug(self, monkeypatch):
+        _patch_env(monkeypatch, prom=True)
+        monkeypatch.setattr(
+            "infracontext.cli.query.get_node_observability",
+            lambda _p, _n, kind, node=None: {"instance": None} if kind == "prometheus" else None,
+        )
+
+        class _Prometheus:
+            def query(self, config, selector, query_type):
+                assert selector == "web:9100"
+                return QueryResult(True, "prometheus", "prom", data={"up": 1}, error="cpu: [missing]")
+
+        monkeypatch.setattr("infracontext.query.prometheus.PrometheusPlugin", _Prometheus)
+        result = runner.invoke(app, ["status", "vm:web"])
+
+        assert result.exit_code == 0, result.output
+        assert "UP" in result.output
+        assert "Partial result: cpu: [missing]" in result.output
+
     def test_one_failing_source_does_not_hide_the_others(self, monkeypatch):
         """A raising plugin is reported inline; other sections still print,
         and section order is stable regardless of which fetch finishes first.
@@ -141,6 +160,18 @@ class TestMonitTlsWiring:
 
         monkeypatch.setattr("infracontext.query.monit.MonitPlugin", _CaptureMonit)
         return captured
+
+    def test_monit_unset_port_uses_default_or_cli_port(self, monkeypatch):
+        captured = self._patch_monit_env(monkeypatch, {"monit_port": None})
+        monkeypatch.setattr("infracontext.cli.query.get_node_ssh_target", lambda _p, _n, node=None: "web")
+
+        result = runner.invoke(app, ["status", "vm:web"])
+        assert result.exit_code == 0, result.output
+        assert captured["port"] == 2812
+
+        result = runner.invoke(app, ["monit", "vm:web", "--port", "2813"])
+        assert result.exit_code == 0, result.output
+        assert captured["port"] == 2813
 
     def test_status_passes_tls_skip_verify_from_observability(self, monkeypatch):
         captured = self._patch_monit_env(

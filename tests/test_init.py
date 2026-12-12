@@ -38,3 +38,25 @@ class TestInit:
         # Already initialized -> exit 1, and the custom file is untouched.
         assert result.exit_code == 1
         assert (ic_dir / ".gitignore").read_text() == custom
+
+
+class TestInitTriageLink:
+    def test_links_triage_command_and_excludes_it_from_git(self, tmp_path):
+        (tmp_path / ".git" / "info").mkdir(parents=True)
+
+        result = runner.invoke(app, ["init", str(tmp_path)])
+
+        assert result.exit_code == 0, result.output
+        link = tmp_path / ".claude" / "commands" / "triage.md"
+        assert link.is_symlink()
+        assert link.resolve().parent.parent.name in ("server-triage",)
+        assert (link.resolve().parent.parent / "agents" / "cpu-checker.md").is_file()
+        exclude = (tmp_path / ".git" / "info" / "exclude").read_text()
+        assert ".claude/commands/triage.md" in exclude.splitlines()
+
+    def test_links_without_git_repo(self, tmp_path):
+        result = runner.invoke(app, ["init", str(tmp_path)])
+
+        assert result.exit_code == 0, result.output
+        assert (tmp_path / ".claude" / "commands" / "triage.md").is_symlink()
+        assert not (tmp_path / ".git").exists()

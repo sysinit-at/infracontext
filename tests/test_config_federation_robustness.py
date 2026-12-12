@@ -16,6 +16,7 @@ from infracontext.config import (
     ExternalRoot,
     load_config,
     save_config,
+    set_active_project,
 )
 from infracontext.federation import (
     LOCAL_ROOT_ALIAS,
@@ -65,6 +66,28 @@ class TestLoadConfigErrors:
         (tmp_path / INFRACONTEXT_DIR).mkdir(parents=True)
         env = EnvironmentPaths.from_root(tmp_path)
         assert load_config(env).active_project is None
+
+
+class TestSwitchProject:
+    def test_keeps_other_settings_and_comments(self, tmp_path):
+        env = _env_with_config(tmp_path, "# local settings\nactive_tenant: old\nfuture_setting: 42\n")
+
+        set_active_project("org/new", env)
+        assert load_config(env).active_project == "org/new"
+        set_active_project(None, env)
+        assert load_config(env).active_project is None
+
+        text = env.config_yaml.read_text()
+        assert "active_tenant" not in text
+        assert "future_setting: 42" in text
+        assert "# local settings" in text
+
+    @pytest.mark.parametrize("text", [_MALFORMED_CONFIG, "- not a mapping\n"])
+    def test_invalid_config_left_untouched(self, tmp_path, text):
+        env = _env_with_config(tmp_path, text)
+        with pytest.raises(ConfigError):
+            set_active_project("prod", env)
+        assert env.config_yaml.read_text() == text
 
 
 class TestFederationRobustness:

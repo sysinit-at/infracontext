@@ -1,5 +1,6 @@
 """Prometheus query plugin using HTTP API."""
 
+import math
 from typing import Any
 
 import requests
@@ -59,22 +60,32 @@ class PrometheusPlugin(QueryPlugin):
                 error="Missing 'addr' in source config",
             )
 
-        # Build query
+        # A status check uses the same credentials for all five requests.
+        headers = {}
+        if bearer := resolve_bearer_token(source_config):
+            headers["Authorization"] = f"Bearer {bearer}"
+        options = {"headers": headers, "verify": resolve_verify_ssl(source_config)}
+
         if promql:
             query = promql
         elif query_type == "status":
-            # Query multiple metrics at once
             results = {}
+            errors = []
             for metric_name, query_template in self.DEFAULT_QUERIES.items():
                 q = query_template.replace(_INSTANCE_SENTINEL, node_selector)
-                result = self._execute_query(addr, q, source_config)
+                result = self._execute_query(addr, q, options)
                 if result.get("status") == "success":
                     results[metric_name] = self._extract_value(result)
+                else:
+                    errors.append(f"{metric_name}: {result.get('error') or 'Unknown error'}")
+                    if result.get("stop"):
+                        break
             return QueryResult(
-                success=True,
+                success=bool(results),
                 source_type=self.source_type,
                 source_name=source_config.get("name", "prometheus"),
-                data=results,
+                data=results or None,
+                error="; ".join(errors) or None,
             )
         elif query_type in self.DEFAULT_QUERIES:
             query = self.DEFAULT_QUERIES[query_type].replace(_INSTANCE_SENTINEL, node_selector)
@@ -86,7 +97,7 @@ class PrometheusPlugin(QueryPlugin):
                 error=f"Unknown query_type: {query_type}. Use: {', '.join(self.DEFAULT_QUERIES.keys())}, or 'custom' with promql=",
             )
 
-        result = self._execute_query(addr, query, source_config)
+        result = self._execute_query(addr, query, options)
 
         if result.get("status") != "success":
             return QueryResult(
@@ -103,32 +114,26 @@ class PrometheusPlugin(QueryPlugin):
             data=result.get("data", {}),
         )
 
-    def _resolve_bearer_token(self, source_config: dict) -> str | None:
-        """Resolve bearer token from keychain or config."""
-        return resolve_bearer_token(source_config)
-
-    def _execute_query(self, addr: str, query: str, source_config: dict) -> dict[str, Any]:
+    def _execute_query(self, addr: str, query: str, options: dict[str, Any]) -> dict[str, Any]:
         """Execute a PromQL query via HTTP."""
         url = f"{addr}/api/v1/query"
-        headers: dict[str, str] = {}
-
-        # Add auth if configured (keychain preferred, plaintext fallback)
-        if bearer := self._resolve_bearer_token(source_config):
-            headers["Authorization"] = f"Bearer {bearer}"
-
         try:
             response = self.session.get(
                 url,
                 params={"query": query},
-                headers=headers,
                 timeout=(10, 30),
-                verify=resolve_verify_ssl(source_config),
+                **options,
             )
             # Surface HTTP failures (5xx/proxy HTML, empty-bodied 401) before
             # touching .json(), so a non-JSON error body is not masked as the
             # misleading "Invalid JSON response".
             if response.status_code >= 400:
-                return {"status": "error", "error": describe_http_error(url, response)}
+                # Don't retry rejected credentials or a rate limit per metric.
+                return {
+                    "status": "error",
+                    "error": describe_http_error(url, response),
+                    "stop": response.status_code in {401, 403, 429},
+                }
             try:
                 data = response.json()
             except ValueError as e:
@@ -137,22 +142,20 @@ class PrometheusPlugin(QueryPlugin):
                 return {"status": "error", "error": "Invalid JSON response format"}
             return data
         except requests.Timeout:
-            return {"status": "error", "error": "Query timeout"}
+            return {"status": "error", "error": "Query timeout", "stop": True}
         except (requests.RequestException, OSError) as e:
             # Only network-ish failures become inline errors; programming bugs
             # (TypeError/KeyError/AttributeError) propagate so they surface
             # instead of hiding behind a generic str(e) message.
-            return {"status": "error", "error": f"Request failed: {e}"}
+            return {"status": "error", "error": f"Request failed: {e}", "stop": True}
 
-    def _extract_value(self, result: dict) -> str | float | None:
-        """Extract scalar value from Prometheus response."""
+    def _extract_value(self, result: dict) -> float | None:
+        """Return the first reading, mapping missing and non-finite samples to JSON null."""
+        data = result.get("data")
+        if not isinstance(data, dict) or data.get("resultType") != "vector":
+            return None
         try:
-            data = result.get("data", {})
-            if data.get("resultType") == "vector":
-                results = data.get("result", [])
-                if results:
-                    # Return first result's value
-                    return float(results[0]["value"][1])
+            value = float(data["result"][0]["value"][1])
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             return None
-        except (KeyError, IndexError, ValueError):
-            return None
+        return value if math.isfinite(value) else None

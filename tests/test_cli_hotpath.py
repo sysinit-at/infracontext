@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import pytest
 from typer.testing import CliRunner
 
 from infracontext.cli.completion import complete_node_id, complete_project
@@ -76,6 +77,27 @@ class TestImportSshConfigRename:
 
 
 class TestConfigErrorSurface:
+    @pytest.mark.parametrize("command", [["switch"], ["describe", "project", "switch"]])
+    @pytest.mark.parametrize(
+        "config",
+        [
+            "external_roots: [{alias: fleet, path: ../fleet, mode: '[bold]invalid[/bold]'}]\n",
+            "external_roots: [unterminated\n",
+        ],
+    )
+    def test_switch_errors_are_literal_and_leave_config_intact(self, hotpath_env, command, config):
+        hotpath_env.config_yaml.write_text(config)
+
+        result = runner.invoke(main_app, [*command, "prod"])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert result.stdout == ""
+        assert "config.yaml" in result.stderr
+        if "[bold]" in config:
+            assert "[bold]invalid[/bold]" in result.stderr
+        assert hotpath_env.config_yaml.read_text() == config
+
     def test_malformed_config_shows_one_clean_line(self, hotpath_env, monkeypatch):
         # Force config.yaml to actually be read (no IC_PROJECT shortcut).
         monkeypatch.delenv("IC_PROJECT", raising=False)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 import typer
 
+from infracontext.cli.describe import _iter_all_nodes
 from infracontext.cli.resolve import _suggest_nodes, resolve_node_or_exit
 from infracontext.paths import ProjectPaths
 
@@ -55,6 +56,16 @@ class TestFuzzyResolution:
         # 'web-02' is close to 'web-01' -> did-you-mean surfaces it.
         assert "vm:web-01" in out
 
+    def test_miss_scans_once_and_displays_query_literally(self, hotpath_env, monkeypatch, capsys):
+        from unittest.mock import Mock
+
+        scan = Mock(wraps=_iter_all_nodes)
+        monkeypatch.setattr("infracontext.cli.describe._iter_all_nodes", scan)
+        with pytest.raises(typer.Exit):
+            resolve_node_or_exit("unknown[/bold]")
+        scan.assert_called_once()
+        assert "unknown[/bold]" in capsys.readouterr().out
+
     def test_zero_hits_no_close_match_lists_hint(self, hotpath_env, capsys):
         with pytest.raises(typer.Exit):
             resolve_node_or_exit("zzzzzz")
@@ -65,9 +76,9 @@ class TestFuzzyResolution:
 class TestSuggestNodes:
     def test_suggests_by_slug(self, hotpath_env):
         paths = ProjectPaths.for_project("prod", hotpath_env)
-        suggestions = _suggest_nodes("web-02", paths, hotpath_env, "prod")
+        suggestions = _suggest_nodes("web-02", _iter_all_nodes(paths, hotpath_env, "prod"))
         assert "vm:web-01" in suggestions
 
     def test_no_suggestion_for_unrelated(self, hotpath_env):
         paths = ProjectPaths.for_project("prod", hotpath_env)
-        assert _suggest_nodes("zzzzzz", paths, hotpath_env, "prod") == []
+        assert _suggest_nodes("zzzzzz", _iter_all_nodes(paths, hotpath_env, "prod")) == []

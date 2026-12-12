@@ -30,22 +30,7 @@ def get_upstream(graph: nx.DiGraph, node_id: str, max_depth: int | None = None) 
     if node_id not in graph:
         return set()
 
-    if max_depth is not None:
-        # BFS with depth limit
-        visited = set()
-        current_level = {node_id}
-        for _ in range(max_depth):
-            next_level = set()
-            for n in current_level:
-                for succ in graph.successors(n):
-                    if succ not in visited:
-                        visited.add(succ)
-                        next_level.add(succ)
-            current_level = next_level
-        return visited
-    else:
-        # All descendants (things this node transitively depends on)
-        return nx.descendants(graph, node_id)
+    return {n for _, n in nx.bfs_edges(graph, node_id, depth_limit=max_depth)}
 
 
 def get_downstream(graph: nx.DiGraph, node_id: str, max_depth: int | None = None) -> set[str]:
@@ -67,22 +52,7 @@ def get_downstream(graph: nx.DiGraph, node_id: str, max_depth: int | None = None
     if node_id not in graph:
         return set()
 
-    if max_depth is not None:
-        # BFS with depth limit
-        visited = set()
-        current_level = {node_id}
-        for _ in range(max_depth):
-            next_level = set()
-            for n in current_level:
-                for pred in graph.predecessors(n):
-                    if pred not in visited:
-                        visited.add(pred)
-                        next_level.add(pred)
-            current_level = next_level
-        return visited
-    else:
-        # All ancestors (things that transitively depend on this node)
-        return nx.ancestors(graph, node_id)
+    return {n for _, n in nx.bfs_edges(graph, node_id, reverse=True, depth_limit=max_depth)}
 
 
 def get_all_paths(
@@ -90,26 +60,32 @@ def get_all_paths(
     source: str,
     target: str,
     max_paths: int = 10,
+    max_depth: int | None = None,
 ) -> list[list[str]]:
-    """Find all simple paths between two nodes.
+    """Find simple paths between two nodes, shortest first.
 
     Args:
         graph: The infrastructure graph
         source: Starting node ID
         target: Ending node ID
         max_paths: Maximum number of paths to return
+        max_depth: Maximum number of edges in a path
 
     Returns:
         List of paths (each path is a list of node IDs)
     """
     import networkx as nx
 
-    if source not in graph or target not in graph:
+    if source not in graph or target not in graph or max_paths <= 0:
         return []
 
     paths = []
     try:
-        for path in nx.all_simple_paths(graph, source, target):
+        # A depth-first enumeration can exhaust every path in a dense
+        # component before discovering that the target is unreachable.
+        for path in nx.shortest_simple_paths(graph, source, target):
+            if max_depth is not None and len(path) - 1 > max_depth:
+                break
             paths.append(path)
             if len(paths) >= max_paths:
                 break

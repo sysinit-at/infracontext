@@ -13,6 +13,7 @@ import yaml
 from pydantic import BaseModel
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.error import YAMLError as RoundTripError
 
 try:
     import fcntl
@@ -142,14 +143,18 @@ def read_yaml(path: Path) -> dict:
     abort an entire graph/list load.
 
     Raises:
-        StorageError: If the file exists but contains malformed YAML.
+        StorageError: If the file is unreadable or contains malformed YAML.
     """
-    if not path.exists():
-        return {}
     try:
         with path.open("r", encoding="utf-8") as f:
             data = yaml.load(f, Loader=_SafeLoader)
-    except yaml.YAMLError as e:
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise StorageError(f"Failed to read YAML in {path}: {e}") from e
+    # PyYAML's scalar constructors can raise built-in exceptions for
+    # impossible dates and malformed explicit !!timestamp / !!bool tags.
+    except (yaml.YAMLError, ValueError, OverflowError, AttributeError, KeyError) as e:
         raise StorageError(f"Failed to parse YAML in {path}: {e}") from e
 
     if data is None:
@@ -381,20 +386,20 @@ def update_yaml(
         ``create_if_missing`` is False) or the updater vetoed the write
     """
     with file_lock(path):
-        if not path.exists():
-            if create_if_missing:
-                cm = CommentedMap()
-                if updater(cm) is False:
-                    return False
-                _atomic_dump(path, cm)
-                return True
-            return False
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                cm = _yaml.load(f)
+        except FileNotFoundError:
+            if not create_if_missing:
+                return False
+            cm = None
+        except OSError as e:
+            raise StorageError(f"Failed to read YAML in {path}: {e}") from e
+        except (RoundTripError, ValueError, OverflowError) as e:
+            raise StorageError(f"Failed to parse YAML in {path}: {e}") from e
 
-        with path.open("r", encoding="utf-8") as f:
-            cm = _yaml.load(f)
-            if cm is None:
-                cm = CommentedMap()
-
+        if cm is None:
+            cm = CommentedMap()
         if updater(cm) is False:
             return False
         _atomic_dump(path, cm)

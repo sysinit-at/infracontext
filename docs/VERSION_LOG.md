@@ -2,6 +2,33 @@
 
 Release history. Full commit-level detail lives in git; entries here record what shipped and why.
 
+## 0.9.0 — 2026-12-12
+
+- **Upgrade note for MCP HTTP** — non-loopback binds now require a bearer token by default.
+  [Configure authentication](USAGE.md#streamable-http-web-clients-added-in-ic-070) or explicitly opt in
+  to unauthenticated access on an isolated network. Stdio and loopback defaults are unchanged.
+- Migrated all eight tools to MCP SDK 2.3.0. Concurrent calls isolate captured CLI output.
+  Malformed and duplicate authorization headers return HTTP 401.
+- NetBox and Redfish restrict authenticated requests and redirects to the configured origin.
+  Update proxy-generated links if necessary. NetBox detects repeated pagination links.
+- Graph analysis uses less memory for single points of failure, respects depth limits and
+  indicates truncated results. HTML and 3D graphs support keyboard search and filter controls.
+- CLI JSON stays parseable on narrow terminals. Prometheus distinguishes complete and partial failures,
+  retrieves credentials once per status check and stops repeating failed connection or authentication attempts.
+- Project discovery skips unrelated subtrees and includes projects with only a relationships file.
+  Project symlinks are refused. Switching preserves comments and unknown settings.
+- Refreshed Python dependencies, including PyJWT 2.15.1, and bundled vis-network 10.1.7 and
+  3d-force-graph 1.80.3. CDN mode verifies the script against the bundled copy.
+
+## 0.8.0 — 2026-12-07
+
+The server-triage plugin now ships with Infracontext.
+
+- **server-triage bundled**: the triage plugin used to live unversioned in `~/.claude/plugins`. It
+  now ships with the repo and the wheel, and `ic init` links its `/triage` command into the
+  environment (kept out of git through `.git/info/exclude`). The command finds its agent files from
+  the link target, so it works from a checkout and from a wheel install.
+
 ## 0.7.0 — 2026-09-19
 
 NetBox device components and richer device fields.

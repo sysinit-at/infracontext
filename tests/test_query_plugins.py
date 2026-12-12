@@ -52,6 +52,17 @@ def _session_raising(exc):
 
 
 class TestPrometheusTemplateSubstitution:
+    @pytest.mark.parametrize("value", ["NaN", "+Inf", "-Inf", None])
+    def test_unavailable_reading_is_json_null(self, value):
+        plugin = PrometheusPlugin()
+        data = {"resultType": "vector", "result": [{"value": [0, value]}]}
+        plugin._session = _session_returning(_FakeResponse(200, json_data={"status": "success", "data": data}))
+
+        result = plugin.query({"addr": "http://prom:9090"}, "web:9100")
+
+        assert result.success
+        assert result.data["cpu"] is None
+
     @pytest.mark.parametrize("query_type", list(PrometheusPlugin.DEFAULT_QUERIES.keys()))
     def test_default_query_renders_without_crashing(self, query_type):
         """Every DEFAULT_QUERIES template must embed the real instance value
@@ -98,6 +109,45 @@ class TestPrometheusTemplateSubstitution:
 
 
 class TestPrometheusHttpErrors:
+    def test_denied_status_stops_after_first_request(self):
+        plugin = PrometheusPlugin()
+        plugin._session = _session_returning(_FakeResponse(401))
+
+        result = plugin.query({"addr": "http://prom:9090"}, "web:9100")
+
+        assert not result.success
+        assert "HTTP 401" in result.error
+        assert plugin._session.get.call_count == 1
+
+    def test_status_timeout_does_not_repeat_for_every_metric(self):
+        plugin = PrometheusPlugin()
+        plugin._session = _session_raising(requests.Timeout())
+
+        result = plugin.query({"addr": "http://prom:9090"}, "web:9100")
+
+        assert not result.success
+        assert "timeout" in result.error
+        assert plugin._session.get.call_count == 1
+
+    def test_partial_status_keeps_readings_and_resolves_token_once(self, monkeypatch):
+        lookup = Mock(return_value="test-token")
+        monkeypatch.setattr("infracontext.credentials.keychain.get_credential", lookup)
+        plugin = PrometheusPlugin()
+        success = _FakeResponse(
+            200, json_data={"status": "success", "data": {"resultType": "vector", "result": [{"value": [0, "1"]}]}}
+        )
+        plugin._session = Mock()
+        plugin._session.get.side_effect = [success, _FakeResponse(422, text="bad expression"), success, success, success]
+
+        result = plugin.query({"addr": "http://prom:9090", "credential_key": "prom"}, "web:9100")
+
+        assert result.success
+        assert result.data == {"up": 1, "memory": 1, "disk": 1, "load": 1}
+        assert "cpu" in result.error and "bad expression" in result.error
+        lookup.assert_called_once_with("prom")
+        for call in plugin._session.get.call_args_list:
+            assert call.kwargs["headers"]["Authorization"] == "Bearer test-token"
+
     def test_5xx_html_body_is_reported(self):
         plugin = PrometheusPlugin()
         plugin._session = _session_returning(

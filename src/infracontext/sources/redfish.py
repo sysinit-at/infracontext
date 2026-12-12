@@ -42,7 +42,7 @@ from urllib.parse import urlparse
 from infracontext.models.node import Node, NodeType, Observability, slugify
 from infracontext.models.relationship import Relationship, RelationshipFile, RelationshipType
 from infracontext.paths import EnvironmentPaths, ProjectPaths
-from infracontext.query.base import describe_http_error, resolve_basic_auth, resolve_verify_ssl
+from infracontext.query.base import resolve_basic_auth, resolve_verify_ssl
 from infracontext.sources.base import (
     NodeChange,
     PlannedNodeWrite,
@@ -56,6 +56,7 @@ from infracontext.sources.base import (
     rewrite_reference_ids,
 )
 from infracontext.sources.dedup import find_duplicate_candidates, load_existing_nodes, overlap_warning
+from infracontext.sources.http import get_source_json, source_url
 from infracontext.sources.registry import register_plugin
 from infracontext.sources.ssh_config import is_ip_address
 from infracontext.storage import read_model, read_yaml, write_model, write_yaml
@@ -107,43 +108,17 @@ class RedfishClient:
             self._session = requests.Session()
         return self._session
 
-    def _url(self, path: str) -> str:
-        """Resolve a Redfish path/@odata.id against the base URL."""
-        if path.startswith(("http://", "https://")):
-            return path
-        if not path.startswith("/"):
-            path = "/" + path
-        return f"{self.base_url}{path}"
-
     def get(self, path: str) -> dict:
-        """GET a Redfish resource and return the parsed JSON object.
-
-        Raises :class:`RedfishError` on any transport error, a ``>= 400``
-        status (shaped via :func:`describe_http_error`), or a body that is
-        not a JSON object.
-        """
-        import requests
-
-        url = self._url(path)
-        try:
-            response = self.session.get(
-                url,
-                auth=self.auth,
-                verify=self.verify,
-                timeout=self.timeout,
-                headers={"Accept": "application/json"},
-            )
-        except requests.RequestException as e:
-            raise RedfishError(f"Request to {url} failed: {e}") from e
-        if response.status_code >= 400:
-            raise RedfishError(describe_http_error(url, response))
-        try:
-            data = response.json()
-        except ValueError as e:
-            raise RedfishError(f"Invalid JSON from {url}") from e
-        if not isinstance(data, dict):
-            raise RedfishError(f"Unexpected JSON shape from {url} (expected object)")
-        return data
+        """Fetch a Redfish resource on the configured origin."""
+        return get_source_json(
+            self.session,
+            source_url(self.base_url, path, RedfishError),
+            RedfishError,
+            auth=self.auth,
+            headers={"Accept": "application/json"},
+            verify=self.verify,
+            timeout=self.timeout,
+        )
 
 
 def odata_id(link: Any) -> str | None:
